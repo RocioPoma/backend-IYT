@@ -8,6 +8,22 @@ const multer = require('../libs/multer');
 const { eliminarConArchivos, reemplazarArchivo } = require('../libs/archivos');
 //-----------------------------------------------------------------------------------------------------
 
+// El comité técnico solo crea o modifica campeonatos de su gestión (también al cambiarle la gestión)
+const { validarGestionComite, gestionDe } = require('../services/gestion');
+const storageGestion = require('../services/storage');
+function soloGestionPropia(esEdicion) {
+    return async (req, res, next) => {
+        try {
+            const b = req.body || {};
+            let msg = await validarGestionComite(req.usuario, b.gestion);
+            if (!msg && esEdicion) msg = await validarGestionComite(req.usuario, await gestionDe('campeonato', b.id));
+            if (!msg) return next();
+            if (req.file) await storageGestion.eliminarSeguro(req.file.filename);
+            res.status(403).json({ message: msg });
+        } catch (e) { next(e); }
+    };
+}
+
 // Número del campeonato en romanos y en mayúsculas (I, II, ... XX, XXI ...)
 const ROMANO = /^(?=[MDCLXVI])M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
 
@@ -42,7 +58,7 @@ router.get('/get',(req,res,next)=>{
 })
 
 //------------AGREGAR CAMPEONATO------------------------------------------------------------------------
-router.post('/add', multer.single('convocatoria'), (req, res, next) => {
+router.post('/add', multer.single('convocatoria'), soloGestionPropia(false), (req, res, next) => {
     const file = req.file;
     let campeonato = req.body;
     let datos = {};
@@ -95,7 +111,7 @@ router.post('/add', multer.single('convocatoria'), (req, res, next) => {
 
 
 //------------------------ MODIFICAR CAMPEONATO---------------------------------------------------
-router.patch('/update',multer.single('convocatoria'), (req, res, next) => {
+router.patch('/update',multer.single('convocatoria'), soloGestionPropia(true), (req, res, next) => {
     const file = req.file;
     let campeonato = req.body;
     let datos = {};

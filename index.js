@@ -8,6 +8,7 @@ const config = require('./config');
 const connection = require('./connection');
 const storage = require('./services/storage');
 const { politica } = require('./services/politica');
+const { limitarGestion, REGLAS: REGLAS_GESTION } = require('./services/gestion');
 const { GRUPOS } = require('./services/checkRole');
 
 const app = express();
@@ -86,7 +87,9 @@ const modulos = [
 
 for (const [ruta, archivo, opciones] of modulos) {
   const router = require(`./routes/${archivo}`);
-  if (opciones) app.use(ruta, politica(opciones), router);
+  // El comité técnico solo modifica los campeonatos de su gestión
+  const porGestion = REGLAS_GESTION[archivo] ? [limitarGestion(REGLAS_GESTION[archivo])] : [];
+  if (opciones) app.use(ruta, politica(opciones), ...porGestion, router);
   else app.use(ruta, router);
 }
 

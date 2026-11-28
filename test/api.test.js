@@ -42,7 +42,7 @@ before(async () => {
   await db("INSERT INTO user (name,email,password,status,role) VALUES ('Admin','admin@iyt.bo','clave123','true','admin')");
   await db("INSERT INTO user (name,email,password,status,role,id_club,gestion) VALUES ('Delegado','dele@iyt.bo','clave123','true','user',?,2026)", [ids.clubs[0]]);
   await db("INSERT INTO user (name,email,password,status,role,id_club,gestion) VALUES ('Delegado2','dele2@iyt.bo','clave123','true','delegado',?,2026)", [ids.clubs[1]]);
-  await db("INSERT INTO user (name,email,password,status,role) VALUES ('Comite','comite@iyt.bo','clave123','true','comite_tecnico')");
+  await db("INSERT INTO user (name,email,password,status,role,gestion) VALUES ('Comite','comite@iyt.bo','clave123','true','comite_tecnico',2026)");
   await db("INSERT INTO jugador (ci,nombre,ap_paterno,ap_materno,fecha_nacimiento,sexo,clubId,status) VALUES ('111','Juan','Perez','Lopez','2000-01-01','Masculino',?,'true')", [ids.clubs[0]]);
   await db("INSERT INTO jugador (ci,nombre,ap_paterno,ap_materno,fecha_nacimiento,sexo,clubId,status) VALUES ('222','Luis','Coro','Mamani','2001-01-01','Masculino',?,'true')", [ids.clubs[1]]);
 });
@@ -412,7 +412,9 @@ test('comité técnico: crea, edita y activa delegados, pero no otros roles ni e
   const lista = (await C(request(app).get('/user/get'))).body;
   assert.ok(lista.length > 0 && lista.every((u) => ['delegado', 'user'].includes(u.role)));
   // editar delegado (gestión) sí; convertirlo en admin no; editar al administrador no
+  // el comité asigna siempre su propia gestión (2026), aunque envíe otra
   await C(request(app).patch('/user/update')).send({ id: nd.id, name: 'Nuevo Delegado', email: 'nd@iyt.bo', role: 'delegado', clubId: ids.clubs[2], gestion: 2027 }).expect(200);
+  assert.equal((await db('SELECT gestion FROM user WHERE id=?', [nd.id]))[0].gestion, 2026);
   await C(request(app).patch('/user/update')).send({ id: nd.id, name: 'Nuevo Delegado', email: 'nd@iyt.bo', role: 'admin', clubId: ids.clubs[2] }).expect(403);
   const [adm] = await db("SELECT id FROM user WHERE email='admin@iyt.bo'");
   await C(request(app).patch('/user/update')).send({ id: adm.id, name: 'Hack', email: 'admin@iyt.bo', role: 'admin' }).expect(403);
@@ -505,4 +507,35 @@ test('el comité técnico puede corregir una solicitud pendiente antes de acepta
   await A(request(app).patch(`/solicitudjugador/revisar/${id}`)).send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT nombre FROM jugador WHERE ci='8880001'");
   assert.equal(j.nombre, 'Juan');
+});
+
+test('comité técnico: modifica solo los campeonatos de su gestión; los demás son de consulta', async () => {
+  const C = (r) => r.set('Authorization', `Bearer ${(comiteToken)}`);
+  const comiteToken = (await request(app).post('/user/login').send({ email: 'comite@iyt.bo', password: 'clave123' })).body.token;
+  const otro = (await db("INSERT INTO campeonato (nombre_campeonato, gestion, status) VALUES ('Campeonato 2025', 2025, 'true')")).insertId;
+  const catOtro = (await db('INSERT INTO contempla (id_campeonato, id_disciplina, id_categoria, genero, sistema_de_juego, estado) VALUES (?,?,?,?,?,?)',
+    [otro, ids.disciplina, ids.categoria, 'Masculino', 'todos contra todos', 'true'])).insertId;
+  const [catPropia] = await db('SELECT id FROM contempla WHERE id_campeonato=? LIMIT 1', [ids.campeonato]);
+
+  // otra gestión: todo bloqueado, pero se puede ver
+  await C(request(app).patch('/campeonato/updateStatus')).send({ id: otro, status: 'false' }).expect(403);
+  await C(request(app).patch('/campeonato/update')).field({ id: String(otro), nombre_campeonato: 'X', fecha_inicio: '2025-01-01', fecha_fin: '2025-02-01', gestion: '2025', nombre_conv: '' }).expect(403);
+  await C(request(app).post('/campeonato/add')).field({ nombre_campeonato: 'Nuevo 2025', fecha_inicio: '2025-01-01', fecha_fin: '2025-02-01', gestion: '2025' }).expect(403);
+  await C(request(app).post('/dcategoriacampeonato/add')).send({ id_campeonato: otro, id_disciplina: ids.disciplina, id_categoria: ids.categoria, genero: 'Femenino' }).expect(403);
+  await C(request(app).post('/partido/add_fixture')).send({ id_contempla: catOtro, id_serie: 0 }).expect(403);
+  await C(request(app).post('/medallero/registrar')).send({ id_contempla: catOtro, primero: ids.clubs[0] }).expect(403);
+  assert.equal((await C(request(app).get('/campeonato/get'))).status, 200);
+  // tampoco puede mover su campeonato a otra gestión
+  await C(request(app).patch('/campeonato/update')).field({ id: String(ids.campeonato), nombre_campeonato: 'XX Campeonato', fecha_inicio: '2026-01-01', fecha_fin: '2026-02-01', gestion: '2025', nombre_conv: '' }).expect(403);
+
+  // su gestión: permitido
+  await C(request(app).patch('/campeonato/updateStatus')).send({ id: ids.campeonato, status: 'true' }).expect(200);
+  await C(request(app).patch('/dcategoriacampeonato/updateStatus')).send({ id: catPropia.id, status: 'true' }).expect(200);
+  // el administrador no tiene restricción
+  await request(app).patch('/campeonato/updateStatus').set('Authorization', `Bearer ${tokenAdmin}`).send({ id: otro, status: 'false' }).expect(200);
+  // sin gestión asignada no puede modificar
+  await db("UPDATE user SET gestion=NULL WHERE email='comite@iyt.bo'");
+  const r = await C(request(app).patch('/campeonato/updateStatus')).send({ id: ids.campeonato, status: 'true' }).expect(403);
+  assert.match(r.body.message, /gestión asignada/);
+  await db("UPDATE user SET gestion=2026 WHERE email='comite@iyt.bo'");
 });

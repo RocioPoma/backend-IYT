@@ -114,7 +114,9 @@ router.post('/signup', optionalAuth, h(async (req, res) => {
   const clubId = u.clubId || u.id_club || null;
 
   // La gestión asignada al delegado la definen el administrador o el comité técnico
-  const gestion = conPermiso && u.gestion ? Number(u.gestion) : null;
+  // (el comité técnico asigna siempre su propia gestión)
+  let gestion = conPermiso && u.gestion ? Number(u.gestion) : null;
+  if (porComite) gestion = await gestionDeUsuario(req.usuario.id);
   await db(
     `INSERT INTO user (name, contactNumber, email, password, status, role, id_club, gestion, fecha_registro)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
@@ -124,6 +126,11 @@ router.post('/signup', optionalAuth, h(async (req, res) => {
     message: conPermiso ? 'Registro Exitoso' : 'Registro exitoso. Espere la aprobación del administrador para ingresar.',
   });
 }));
+
+async function gestionDeUsuario(id) {
+  const f = await db('SELECT gestion FROM user WHERE id=?', [id]);
+  return f[0] && f[0].gestion ? Number(f[0].gestion) : null;
+}
 
 //------------ MODIFICAR USUARIO (RF02.3) — administrador; comité técnico solo delegados ------------
 // Si la contraseña viene vacía, se conserva la actual.
@@ -144,7 +151,8 @@ router.patch('/update', authenticateToken, requireRole(GESTORES), h(async (req, 
   if (duplicado.length) return res.status(400).json({ message: 'Ya existe otro usuario con ese correo' });
 
   const campos = ['name=?', 'contactNumber=?', 'email=?', 'role=?', 'id_club=?', 'gestion=?'];
-  const valores = [String(u.name).trim(), u.contactNumber || null, email, rol, u.clubId || u.id_club || null, u.gestion ? Number(u.gestion) : null];
+  const gestion = esComite(req) ? await gestionDeUsuario(req.usuario.id) : (u.gestion ? Number(u.gestion) : null);
+  const valores = [String(u.name).trim(), u.contactNumber || null, email, rol, u.clubId || u.id_club || null, gestion];
   if (u.password && !esHashBcrypt(u.password)) {
     campos.push('password=?');
     valores.push(await bcrypt.hash(String(u.password), RONDAS_BCRYPT));
