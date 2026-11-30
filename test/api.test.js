@@ -17,7 +17,7 @@ const tokenDelegadoActual = () => tokenDelegado;
 const ids = {};
 
 async function limpiar() {
-  for (const t of ['medallero', 'hechos_partido', 'partido', 'equipo_jugador', 'equipo', 'pase_jugador', 'jugador_solicitud', 'contempla',
+  for (const t of ['bitacora', 'medallero', 'hechos_partido', 'partido', 'equipo_jugador', 'equipo', 'pase_jugador', 'jugador_solicitud', 'contempla',
     'noticia', 'jugador', 'user', 'campeonato', 'categoria', 'disciplina', 'cancha', 'arbitro', 'club']) {
     await db(`DELETE FROM \`${t}\``);
   }
@@ -538,4 +538,41 @@ test('comité técnico: modifica solo los campeonatos de su gestión; los demás
   const r = await C(request(app).patch('/campeonato/updateStatus')).send({ id: ids.campeonato, status: 'true' }).expect(403);
   assert.match(r.body.message, /gestión asignada/);
   await db("UPDATE user SET gestion=2026 WHERE email='comite@iyt.bo'");
+});
+
+test('bitácora: registra acciones, inicios de sesión y reportes; solo el administrador la consulta', async () => {
+  const espera = () => new Promise((r) => setTimeout(r, 150));
+  await request(app).post('/user/login').send({ email: 'admin@iyt.bo', password: 'incorrecta' }).expect(401);
+  await request(app).patch('/campeonato/updateStatus').set('Authorization', `Bearer ${tokenAdmin}`).send({ id: ids.campeonato, status: 'true' }).expect(200);
+  await request(app).post('/bitacora/reporte').set('Authorization', `Bearer ${tokenDelegadoActual()}`).send({ reporte: 'Carnets FUTBOL LIBRE' }).expect(200);
+  await espera();
+  const r = await request(app).get('/bitacora?tamano=500').set('Authorization', `Bearer ${tokenAdmin}`).expect(200);
+  const f = r.body.filas;
+  const login = f.find((x) => x.accion === 'Iniciar sesión' && x.resultado === 'error');
+  assert.ok(login && login.usuario === 'admin@iyt.bo' && !login.detalle.includes('incorrecta'), 'login fallido registrado sin la contraseña');
+  assert.ok(f.some((x) => x.modulo === 'Campeonatos' && x.accion === 'Activar / desactivar' && x.rol === 'admin'));
+  assert.ok(f.some((x) => x.accion === 'Generar reporte: Carnets FUTBOL LIBRE' && ['user', 'delegado'].includes(x.rol)));
+  // filtros
+  const solo = (await request(app).get('/bitacora?modulo=Campeonatos').set('Authorization', `Bearer ${tokenAdmin}`)).body;
+  assert.ok(solo.total >= 1 && solo.filas.every((x) => x.modulo === 'Campeonatos'));
+  await request(app).get('/bitacora').set('Authorization', `Bearer ${tokenDelegadoActual()}`).expect(403);
+});
+
+test('presidente: consulta los módulos del comité pero no modifica; disciplinas y categorías solo las edita el administrador', async () => {
+  await db("INSERT INTO user (name,email,password,status,role,gestion) VALUES ('Presi','presi@iyt.bo','clave123','true','presidente',2026)");
+  const P = (await request(app).post('/user/login').send({ email: 'presi@iyt.bo', password: 'clave123' })).body.token;
+  const C = (await request(app).post('/user/login').send({ email: 'comite@iyt.bo', password: 'clave123' })).body.token;
+  const conP = (r) => r.set('Authorization', `Bearer ${P}`);
+  await conP(request(app).get('/equipo/solicitudes')).expect(200);
+  await conP(request(app).get('/solicitudjugador/get')).expect(200);
+  const usuarios = (await conP(request(app).get('/user/get')).expect(200)).body;
+  assert.ok(usuarios.every((u) => ['delegado', 'user'].includes(u.role)));
+  await conP(request(app).get('/jugador/get')).expect(200);
+  await conP(request(app).patch('/campeonato/updateStatus')).send({ id: ids.campeonato, status: 'true' }).expect(403);
+  await conP(request(app).post('/club/add')).send({ nombre: 'X', comunidad: 'Y' }).expect(403);
+  await conP(request(app).post('/partido/add_fixture')).send({ id_contempla: 1 }).expect(403);
+  // comité técnico: ve disciplinas y categorías pero no las modifica
+  await request(app).get('/disciplina/get').set('Authorization', `Bearer ${C}`).expect(200);
+  await request(app).post('/disciplina/add').set('Authorization', `Bearer ${C}`).send({ nombre: 'Voley' }).expect(403);
+  await request(app).post('/categoria/add').set('Authorization', `Bearer ${C}`).send({ nombre: 'Sub 20' }).expect(403);
 });

@@ -33,7 +33,7 @@ router.get('/get/:id_contempla', h(async (req, res) => {
 }));
 
 //------------ SOLICITUDES DE INSCRIPCIÓN PENDIENTES (bandeja del comité) ------------
-router.get('/solicitudes', requireRole(GRUPOS.GESTION), h(async (req, res) => {
+router.get('/solicitudes', requireRole(GRUPOS.VER_COMITE), h(async (req, res) => {
   const estados = req.query.estado ? String(req.query.estado).split(',') : ['solicitado'];
   res.status(200).json(await db(
     `SELECT e.*, b.nombre AS nombre_club, b.comunidad, d.nombre AS disciplina, cat.nombre AS categoria, con.genero,

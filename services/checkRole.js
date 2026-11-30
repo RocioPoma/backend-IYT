@@ -22,6 +22,10 @@ const GRUPOS = {
   NOTICIAS: [ROLES.ADMIN, ROLES.COMITE, ROLES.PRESIDENTE],
   // Auspiciadores (RF05.9.4: presidente del comité organizador)
   AUSPICIO: [ROLES.ADMIN, ROLES.COMITE, ROLES.PRESIDENTE],
+  // Consulta de los módulos del comité técnico: el presidente ve todo (sin modificar) y genera reportes
+  VER_COMITE: [ROLES.ADMIN, ROLES.COMITE, ROLES.PRESIDENTE],
+  // Disciplinas, categorías y series: el comité técnico solo las consulta
+  CATALOGOS: [ROLES.ADMIN],
   // Normas / reglamento (RF12: presidente)
   NORMAS: [ROLES.ADMIN, ROLES.PRESIDENTE],
   TODOS,

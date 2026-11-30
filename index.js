@@ -31,6 +31,8 @@ app.use(
 );
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+// Bitácora: toda acción que modifica datos queda registrada (usuario, fecha y hora, módulo, resultado, IP)
+app.use(require('./services/bitacora').middlewareBitacora);
 if (config.entorno !== 'test') app.use(morgan(config.entorno === 'production' ? 'tiny' : 'dev'));
 
 //------------ Estado del servicio ------------
@@ -45,6 +47,7 @@ app.get('/health', async (req, res) => {
 
 //------------ Archivos (fotos, logos, PDF) desde el servidor de archivos ------------
 app.use('/uploads', require('./routes/archivos'));
+app.use('/bitacora', require('./routes/bitacora'));
 
 //------------ Módulos con su política de acceso ------------
 // lectura: 'public' (RF01: fixture, tabla, ranking, noticias, campos de juego, medallero), 'auth' o lista de roles
@@ -57,9 +60,9 @@ const modulos = [
   ['/campeonato', 'campeonato', { lectura: 'public', escritura: GRUPOS.GESTION }],
   ['/dcampeonato', 'detallecampeonato', { lectura: 'public', escritura: null }],
   ['/dcategoriacampeonato', 'dcategoriascampeonato', { lectura: 'public', escritura: GRUPOS.GESTION }],
-  ['/disciplina', 'disciplina', { lectura: 'public', escritura: GRUPOS.GESTION }],
-  ['/categoria', 'categoria', { lectura: 'public', escritura: GRUPOS.GESTION }],
-  ['/serie', 'serie', { lectura: 'public', escritura: GRUPOS.GESTION }],
+  ['/disciplina', 'disciplina', { lectura: 'public', escritura: GRUPOS.CATALOGOS }],
+  ['/categoria', 'categoria', { lectura: 'public', escritura: GRUPOS.CATALOGOS }],
+  ['/serie', 'serie', { lectura: 'public', escritura: GRUPOS.CATALOGOS }],
   ['/arbitro', 'arbitro', { lectura: 'auth', escritura: GRUPOS.GESTION }],
   ['/cancha', 'cancha', { lectura: 'public', escritura: GRUPOS.GESTION }],
   ['/noticia', 'noticia', { lectura: 'public', escritura: GRUPOS.NOTICIAS }],
@@ -68,7 +71,7 @@ const modulos = [
   // Delegado: solicita y responde pases; el comité aprueba (la ruta valida cada paso)
   ['/pase', 'pase_jugador', { lectura: 'auth', escritura: GRUPOS.EQUIPOS }],
   // Altas y actualizaciones de jugadores enviadas por el delegado; el comité las revisa
-  ['/solicitudjugador', 'jugador_solicitud', { lectura: GRUPOS.EQUIPOS, escritura: GRUPOS.EQUIPOS }],
+  ['/solicitudjugador', 'jugador_solicitud', { lectura: [...GRUPOS.EQUIPOS, 'presidente'], escritura: GRUPOS.EQUIPOS }],
   ['/equipo', 'equipo', { lectura: 'public', escritura: GRUPOS.EQUIPOS }],
   ['/equipojugador', 'equipo_jugador', {
     lectura: 'auth',
