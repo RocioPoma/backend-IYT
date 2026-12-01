@@ -32,8 +32,42 @@ function normalizarEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
-function datosToken(u) {
-  return { id: u.id, nombre: u.name, email: u.email, role: u.role, id_club: u.id_club, gestion: u.gestion ?? null };
+// ---- Apellidos (migración 006) ----
+// Mientras la migración no esté aplicada, el sistema sigue funcionando solo con el nombre.
+let hayApellidosCache = null;
+let revisadoEn = 0;
+async function hayApellidos() {
+  if (hayApellidosCache === true) return true;
+  if (hayApellidosCache === false && Date.now() - revisadoEn < 60 * 1000) return false;
+  const f = await db(
+    "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND COLUMN_NAME='primer_apellido'"
+  );
+  hayApellidosCache = Number(f[0] && f[0].n) > 0;
+  revisadoEn = Date.now();
+  return hayApellidosCache;
+}
+
+const REGEX_APELLIDO = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' -]{2,100}$/;
+const limpiar = (v) => String(v || '').trim().replace(/\s+/g, ' ');
+
+function validarApellidos(u) {
+  const p = limpiar(u.primer_apellido);
+  const s = limpiar(u.segundo_apellido);
+  if (!p) return 'El primer apellido es obligatorio';
+  if (!REGEX_APELLIDO.test(p)) return 'El primer apellido no es válido';
+  if (s && !REGEX_APELLIDO.test(s)) return 'El segundo apellido no es válido';
+  return null;
+}
+
+function nombreCompleto(u) {
+  return [u.name, u.primer_apellido, u.segundo_apellido].map((x) => limpiar(x)).filter(Boolean).join(' ');
+}
+
+function datosToken(u, conApellidos) {
+  const d = { id: u.id, nombre: nombreCompleto(u), email: u.email, role: u.role, id_club: u.id_club, gestion: u.gestion ?? null };
+  // Usuario antiguo sin apellido: el frontend le pide completarlo al ingresar
+  if (conApellidos && !limpiar(u.primer_apellido)) d.perfil_incompleto = true;
+  return d;
 }
 
 /** Compara la contraseña; si en la BD estaba en texto plano (usuarios antiguos) la cifra en ese momento. */
@@ -76,8 +110,9 @@ async function soloDelegadoParaComite(req, idUsuario) {
 
 //------------ LISTAR USUARIOS (RF02.1) — administrador (todos) y comité técnico (delegados) ------------
 router.get('/get', authenticateToken, requireRole([...GESTORES, ROLES.PRESIDENTE]), h(async (req, res) => {
+  const ap = (await hayApellidos()) ? 'u.primer_apellido, u.segundo_apellido,' : '';
   const filas = await db(`
-    SELECT u.id, u.name, u.email, u.contactNumber, u.status, u.role, u.fecha_registro, u.gestion,
+    SELECT u.id, u.name, ${ap} u.email, u.contactNumber, u.status, u.role, u.fecha_registro, u.gestion,
            c.nombre AS NombreClub, c.id AS clubId
     FROM user u
     LEFT JOIN club c ON u.id_club = c.id
@@ -91,7 +126,7 @@ router.get('/get', authenticateToken, requireRole([...GESTORES, ROLES.PRESIDENTE
 // - Si es un registro público: queda como "delegado" y pendiente de aprobación del administrador (req. 3.3.2).
 router.post('/signup', optionalAuth, h(async (req, res) => {
   const u = req.body || {};
-  const error = validarUsuario(u, { claveObligatoria: true });
+  const error = validarUsuario(u, { claveObligatoria: true }) || validarApellidos(u);
   if (error) return res.status(400).json({ message: error });
 
   const esAdmin = req.usuario && req.usuario.role === ROLES.ADMIN;
@@ -118,11 +153,20 @@ router.post('/signup', optionalAuth, h(async (req, res) => {
   // (el comité técnico asigna siempre su propia gestión)
   let gestion = conPermiso && u.gestion ? Number(u.gestion) : null;
   if (porComite) gestion = await gestionDeUsuario(req.usuario.id);
-  await db(
-    `INSERT INTO user (name, contactNumber, email, password, status, role, id_club, gestion, fecha_registro)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
-    [String(u.name).trim(), u.contactNumber || null, email, hash, estado, rol, clubId, gestion]
-  );
+  if (await hayApellidos()) {
+    await db(
+      `INSERT INTO user (name, primer_apellido, segundo_apellido, contactNumber, email, password, status, role, id_club, gestion, fecha_registro)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
+      [limpiar(u.name), limpiar(u.primer_apellido), limpiar(u.segundo_apellido) || null,
+        u.contactNumber || null, email, hash, estado, rol, clubId, gestion]
+    );
+  } else {
+    await db(
+      `INSERT INTO user (name, contactNumber, email, password, status, role, id_club, gestion, fecha_registro)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
+      [limpiar(u.name), u.contactNumber || null, email, hash, estado, rol, clubId, gestion]
+    );
+  }
   res.status(200).json({
     message: conPermiso ? 'Registro Exitoso' : 'Registro exitoso. Espere la aprobación del administrador para ingresar.',
   });
@@ -142,7 +186,7 @@ router.patch('/update', authenticateToken, requireRole(GESTORES), h(async (req, 
   if (esComite(req) && u.role && u.role !== ROLES.DELEGADO && u.role !== 'user') {
     return res.status(403).json({ message: 'El comité técnico no puede cambiar el rol de un delegado' });
   }
-  const error = validarUsuario(u, { claveObligatoria: false });
+  const error = validarUsuario(u, { claveObligatoria: false }) || validarApellidos(u);
   if (error) return res.status(400).json({ message: error });
   const rol = u.role === 'user' ? ROLES.DELEGADO : u.role;
   if (!rolValido(rol)) return res.status(400).json({ message: 'Rol inválido' });
@@ -153,7 +197,11 @@ router.patch('/update', authenticateToken, requireRole(GESTORES), h(async (req, 
 
   const campos = ['name=?', 'contactNumber=?', 'email=?', 'role=?', 'id_club=?', 'gestion=?'];
   const gestion = esComite(req) ? await gestionDeUsuario(req.usuario.id) : (u.gestion ? Number(u.gestion) : null);
-  const valores = [String(u.name).trim(), u.contactNumber || null, email, rol, u.clubId || u.id_club || null, gestion];
+  const valores = [limpiar(u.name), u.contactNumber || null, email, rol, u.clubId || u.id_club || null, gestion];
+  if (await hayApellidos()) {
+    campos.push('primer_apellido=?', 'segundo_apellido=?');
+    valores.push(limpiar(u.primer_apellido), limpiar(u.segundo_apellido) || null);
+  }
   if (u.password && !esHashBcrypt(u.password)) {
     campos.push('password=?');
     valores.push(await bcrypt.hash(String(u.password), RONDAS_BCRYPT));
@@ -167,25 +215,56 @@ router.patch('/update', authenticateToken, requireRole(GESTORES), h(async (req, 
 //------------ LOGIN (RF01) ------------
 router.post('/login', limiteLogin, h(async (req, res) => {
   const { email, password } = req.body || {};
-  const filas = await db('SELECT id, name, email, password, role, id_club, gestion, status FROM user WHERE email=?', [normalizarEmail(email)]);
+  const conApellidos = await hayApellidos();
+  const ap = conApellidos ? ', primer_apellido, segundo_apellido' : '';
+  const filas = await db(`SELECT id, name${ap}, email, password, role, id_club, gestion, status FROM user WHERE email=?`, [normalizarEmail(email)]);
   const usuario = filas[0];
   const valido = await verificarClave(usuario, password);
   if (!valido) return res.status(401).json({ message: 'Nombre de usuario o contraseña incorrecta' });
   if (usuario.status !== 'true') return res.status(401).json({ message: 'Esperar la aprobación del administrador' });
 
   const rol = usuario.role === 'user' ? ROLES.DELEGADO : usuario.role;
-  const token = firmar(datosToken({ ...usuario, role: rol }));
-  res.status(200).json({ token, data: { nombre: usuario.name, role: rol, id_club: usuario.id_club, gestion: usuario.gestion } });
+  const datos = datosToken({ ...usuario, role: rol }, conApellidos);
+  const token = firmar(datos);
+  res.status(200).json({
+    token,
+    data: { nombre: datos.nombre, role: rol, id_club: usuario.id_club, gestion: usuario.gestion, perfil_incompleto: !!datos.perfil_incompleto },
+  });
 }));
 
 //------------ RENOVAR SESIÓN ------------
 // El frontend la llama mientras el usuario está activo; tras 30 min sin actividad el token expira (req. 3.3.2).
 router.post('/refresh', authenticateToken, h(async (req, res) => {
-  const filas = await db('SELECT id, name, email, role, id_club, gestion, status FROM user WHERE id=?', [req.usuario.id]);
+  const conApellidos = await hayApellidos();
+  const ap = conApellidos ? ', primer_apellido, segundo_apellido' : '';
+  const filas = await db(`SELECT id, name${ap}, email, role, id_club, gestion, status FROM user WHERE id=?`, [req.usuario.id]);
   const u = filas[0];
   if (!u || u.status !== 'true') return res.status(401).json({ message: 'Usuario deshabilitado' });
   const rol = u.role === 'user' ? ROLES.DELEGADO : u.role;
-  res.status(200).json({ token: firmar(datosToken({ ...u, role: rol })) });
+  res.status(200).json({ token: firmar(datosToken({ ...u, role: rol }, conApellidos)) });
+}));
+
+//------------ MI PERFIL: completar nombre y apellidos (cualquier usuario con sesión) ------------
+router.get('/perfil', authenticateToken, h(async (req, res) => {
+  const ap = (await hayApellidos()) ? ', primer_apellido, segundo_apellido' : '';
+  const f = await db(`SELECT id, name${ap}, email FROM user WHERE id=?`, [req.usuario.id]);
+  if (!f.length) return res.status(404).json({ message: 'Usuario no encontrado' });
+  res.status(200).json(f[0]);
+}));
+
+router.patch('/completarPerfil', authenticateToken, h(async (req, res) => {
+  if (!(await hayApellidos())) {
+    return res.status(409).json({ message: 'La base de datos aún no tiene los campos de apellidos (falta la migración 006)' });
+  }
+  const u = req.body || {};
+  if (!limpiar(u.name) || limpiar(u.name).length < 2) return res.status(400).json({ message: 'El nombre es obligatorio' });
+  const error = validarApellidos(u);
+  if (error) return res.status(400).json({ message: error });
+  await db('UPDATE user SET name=?, primer_apellido=?, segundo_apellido=? WHERE id=?',
+    [limpiar(u.name), limpiar(u.primer_apellido), limpiar(u.segundo_apellido) || null, req.usuario.id]);
+  const f = await db('SELECT id, name, primer_apellido, segundo_apellido, email, role, id_club, gestion FROM user WHERE id=?', [req.usuario.id]);
+  const rol = f[0].role === 'user' ? ROLES.DELEGADO : f[0].role;
+  res.status(200).json({ message: 'Datos actualizados', token: firmar(datosToken({ ...f[0], role: rol }, true)) });
 }));
 
 //------------ OLVIDÉ MI CONTRASEÑA ------------

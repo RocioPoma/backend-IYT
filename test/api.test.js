@@ -87,7 +87,7 @@ test('el rol antiguo "user" entra como delegado', async () => {
 });
 
 test('registro público queda pendiente y como delegado (no puede elegir admin)', async () => {
-  const r = await request(app).post('/user/signup').send({ name: 'Intruso', email: 'x@x.com', password: 'secreto1', role: 'admin' });
+  const r = await request(app).post('/user/signup').send({ name: 'Intruso', primer_apellido: 'Mamani', email: 'x@x.com', password: 'secreto1', role: 'admin' });
   assert.equal(r.status, 200);
   const [u] = await db("SELECT role, status, password FROM user WHERE email='x@x.com'");
   assert.equal(u.role, 'delegado');
@@ -95,6 +95,28 @@ test('registro público queda pendiente y como delegado (no puede elegir admin)'
   assert.match(u.password, /^\$2/);
   const login = await request(app).post('/user/login').send({ email: 'x@x.com', password: 'secreto1' });
   assert.equal(login.status, 401);
+});
+
+test('apellidos: el primero es obligatorio y el usuario antiguo debe completarlo', async () => {
+  const sin = await request(app).post('/user/signup').send({ name: 'Juan', email: 'j@x.com', password: 'secreto1' });
+  assert.equal(sin.status, 400);
+  assert.match(sin.body.message, /primer apellido/i);
+  const ok = await request(app).post('/user/signup').send({ name: 'Juan', primer_apellido: 'Condori', email: 'j@x.com', password: 'secreto1' });
+  assert.equal(ok.status, 200);
+  const [u] = await db("SELECT primer_apellido, segundo_apellido FROM user WHERE email='j@x.com'");
+  assert.equal(u.primer_apellido, 'Condori');
+  assert.equal(u.segundo_apellido, null);
+
+  // El administrador de prueba no tiene apellido: al ingresar se le pide completarlo
+  const login = await request(app).post('/user/login').send({ email: 'admin@iyt.bo', password: 'clave123' });
+  assert.equal(login.body.data.perfil_incompleto, true);
+  const r = await request(app).patch('/user/completarPerfil').set('Authorization', `Bearer ${login.body.token}`)
+    .send({ name: 'Admin', primer_apellido: 'Poma', segundo_apellido: 'Silvestre' });
+  assert.equal(r.status, 200);
+  const datos = JSON.parse(Buffer.from(r.body.token.split('.')[1], 'base64url').toString());
+  assert.equal(datos.nombre, 'Admin Poma Silvestre');
+  assert.equal(datos.perfil_incompleto, undefined);
+  await db("UPDATE user SET primer_apellido=NULL, segundo_apellido=NULL WHERE email='admin@iyt.bo'");
 });
 
 test('la lista de usuarios ya no es pública', async () => {
@@ -402,20 +424,20 @@ test('comité técnico: crea, edita y activa delegados, pero no otros roles ni e
   const comite = (await request(app).post('/user/login').send({ email: 'comite@iyt.bo', password: 'clave123' })).body.token;
   const C = (r) => r.set('Authorization', `Bearer ${comite}`);
   // crear delegado: queda activo, con club y gestión
-  await C(request(app).post('/user/signup')).send({ name: 'Nuevo Delegado', email: 'nd@iyt.bo', password: 'secreto1', role: 'delegado', clubId: ids.clubs[2], gestion: 2026 }).expect(200);
+  await C(request(app).post('/user/signup')).send({ name: 'Nuevo Delegado', primer_apellido: 'Choque', email: 'nd@iyt.bo', password: 'secreto1', role: 'delegado', clubId: ids.clubs[2], gestion: 2026 }).expect(200);
   const [nd] = await db("SELECT id, role, status, id_club, gestion FROM user WHERE email='nd@iyt.bo'");
   assert.deepEqual([nd.role, nd.status, nd.id_club, nd.gestion], ['delegado', 'true', ids.clubs[2], 2026]);
   // no puede crear otros roles ni delegados sin club
-  await C(request(app).post('/user/signup')).send({ name: 'Otro Admin', email: 'oa@iyt.bo', password: 'secreto1', role: 'admin' }).expect(403);
-  await C(request(app).post('/user/signup')).send({ name: 'Sin Club', email: 'sc@iyt.bo', password: 'secreto1', role: 'delegado' }).expect(400);
+  await C(request(app).post('/user/signup')).send({ name: 'Otro Admin', primer_apellido: 'Quispe', email: 'oa@iyt.bo', password: 'secreto1', role: 'admin' }).expect(403);
+  await C(request(app).post('/user/signup')).send({ name: 'Sin Club', primer_apellido: 'Flores', email: 'sc@iyt.bo', password: 'secreto1', role: 'delegado' }).expect(400);
   // la lista solo muestra delegados
   const lista = (await C(request(app).get('/user/get'))).body;
   assert.ok(lista.length > 0 && lista.every((u) => ['delegado', 'user'].includes(u.role)));
   // editar delegado (gestión) sí; convertirlo en admin no; editar al administrador no
   // el comité asigna siempre su propia gestión (2026), aunque envíe otra
-  await C(request(app).patch('/user/update')).send({ id: nd.id, name: 'Nuevo Delegado', email: 'nd@iyt.bo', role: 'delegado', clubId: ids.clubs[2], gestion: 2027 }).expect(200);
+  await C(request(app).patch('/user/update')).send({ id: nd.id, name: 'Nuevo Delegado', primer_apellido: 'Choque', email: 'nd@iyt.bo', role: 'delegado', clubId: ids.clubs[2], gestion: 2027 }).expect(200);
   assert.equal((await db('SELECT gestion FROM user WHERE id=?', [nd.id]))[0].gestion, 2026);
-  await C(request(app).patch('/user/update')).send({ id: nd.id, name: 'Nuevo Delegado', email: 'nd@iyt.bo', role: 'admin', clubId: ids.clubs[2] }).expect(403);
+  await C(request(app).patch('/user/update')).send({ id: nd.id, name: 'Nuevo Delegado', primer_apellido: 'Choque', email: 'nd@iyt.bo', role: 'admin', clubId: ids.clubs[2] }).expect(403);
   const [adm] = await db("SELECT id FROM user WHERE email='admin@iyt.bo'");
   await C(request(app).patch('/user/update')).send({ id: adm.id, name: 'Hack', email: 'admin@iyt.bo', role: 'admin' }).expect(403);
   // activar/desactivar delegados sí; al administrador no
