@@ -8,6 +8,7 @@ const multer = require('../libs/multer');
 const storage = require('../services/storage');
 const { ROLES, GRUPOS, requireRole } = require('../services/checkRole');
 const { tieneColumna } = require('../services/esquema');
+const { mayusPersona } = require('../services/texto');
 
 const router = express.Router();
 const db = connection.consulta;
@@ -108,7 +109,7 @@ router.get('/getById/:id', h(async (req, res) => {
 
 //------------ NUEVO JUGADOR (alta) ------------
 router.post('/alta', multer.campos(['foto', 'documento']), h(async (req, res) => {
-  const d = req.body || {};
+  const d = mayusPersona(req.body || {});
   try {
     const idClub = esDelegado(req) ? req.usuario.id_club : d.id_club;
     if (!idClub) throw error(400, esDelegado(req) ? 'Su usuario no tiene un club asignado' : 'Seleccione el club');
@@ -140,7 +141,7 @@ router.post('/alta', multer.campos(['foto', 'documento']), h(async (req, res) =>
 //------------ EDITAR JUGADOR OFICIAL (actualización) ------------
 // Se puede cambiar todo menos el CI y el club. Los campos vacíos conservan el valor actual.
 router.post('/actualizacion', multer.campos(['foto', 'documento']), h(async (req, res) => {
-  const d = req.body || {};
+  const d = mayusPersona(req.body || {});
   try {
     const actual = (await db('SELECT * FROM jugador WHERE ci=?', [d.ci]))[0];
     if (!actual) throw error(404, 'Jugador no encontrado');
@@ -175,7 +176,7 @@ router.post('/actualizacion', multer.campos(['foto', 'documento']), h(async (req
 
 //------------ MODIFICAR UNA SOLICITUD (borrador u observada) ------------
 router.patch('/update/:id', multer.campos(['foto', 'documento']), h(async (req, res) => {
-  const d = req.body || {};
+  const d = mayusPersona(req.body || {});
   try {
     const sol = await obtener(req.params.id);
     verificarPropietario(req, sol);

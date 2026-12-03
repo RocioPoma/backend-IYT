@@ -49,10 +49,12 @@ async function hayApellidos() {
 
 const REGEX_APELLIDO = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' -]{2,100}$/;
 const limpiar = (v) => String(v || '').trim().replace(/\s+/g, ' ');
+// Nombres y apellidos: siempre en MAYÚSCULAS
+const limpiarNombre = (v) => limpiar(v).toLocaleUpperCase('es');
 
 function validarApellidos(u) {
-  const p = limpiar(u.primer_apellido);
-  const s = limpiar(u.segundo_apellido);
+  const p = limpiarNombre(u.primer_apellido);
+  const s = limpiarNombre(u.segundo_apellido);
   if (!p) return 'El primer apellido es obligatorio';
   if (!REGEX_APELLIDO.test(p)) return 'El primer apellido no es válido';
   if (s && !REGEX_APELLIDO.test(s)) return 'El segundo apellido no es válido';
@@ -66,7 +68,7 @@ function nombreCompleto(u) {
 function datosToken(u, conApellidos) {
   const d = { id: u.id, nombre: nombreCompleto(u), email: u.email, role: u.role, id_club: u.id_club, gestion: u.gestion ?? null };
   // Usuario antiguo sin apellido: el frontend le pide completarlo al ingresar
-  if (conApellidos && !limpiar(u.primer_apellido)) d.perfil_incompleto = true;
+  if (conApellidos && !limpiarNombre(u.primer_apellido)) d.perfil_incompleto = true;
   return d;
 }
 
@@ -157,14 +159,14 @@ router.post('/signup', optionalAuth, h(async (req, res) => {
     await db(
       `INSERT INTO user (name, primer_apellido, segundo_apellido, contactNumber, email, password, status, role, id_club, gestion, fecha_registro)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
-      [limpiar(u.name), limpiar(u.primer_apellido), limpiar(u.segundo_apellido) || null,
+      [limpiarNombre(u.name), limpiarNombre(u.primer_apellido), limpiarNombre(u.segundo_apellido) || null,
         u.contactNumber || null, email, hash, estado, rol, clubId, gestion]
     );
   } else {
     await db(
       `INSERT INTO user (name, contactNumber, email, password, status, role, id_club, gestion, fecha_registro)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURDATE())`,
-      [limpiar(u.name), u.contactNumber || null, email, hash, estado, rol, clubId, gestion]
+      [limpiarNombre(u.name), u.contactNumber || null, email, hash, estado, rol, clubId, gestion]
     );
   }
   res.status(200).json({
@@ -197,10 +199,10 @@ router.patch('/update', authenticateToken, requireRole(GESTORES), h(async (req, 
 
   const campos = ['name=?', 'contactNumber=?', 'email=?', 'role=?', 'id_club=?', 'gestion=?'];
   const gestion = esComite(req) ? await gestionDeUsuario(req.usuario.id) : (u.gestion ? Number(u.gestion) : null);
-  const valores = [limpiar(u.name), u.contactNumber || null, email, rol, u.clubId || u.id_club || null, gestion];
+  const valores = [limpiarNombre(u.name), u.contactNumber || null, email, rol, u.clubId || u.id_club || null, gestion];
   if (await hayApellidos()) {
     campos.push('primer_apellido=?', 'segundo_apellido=?');
-    valores.push(limpiar(u.primer_apellido), limpiar(u.segundo_apellido) || null);
+    valores.push(limpiarNombre(u.primer_apellido), limpiarNombre(u.segundo_apellido) || null);
   }
   if (u.password && !esHashBcrypt(u.password)) {
     campos.push('password=?');
@@ -257,11 +259,11 @@ router.patch('/completarPerfil', authenticateToken, h(async (req, res) => {
     return res.status(409).json({ message: 'La base de datos aún no tiene los campos de apellidos (falta la migración 006)' });
   }
   const u = req.body || {};
-  if (!limpiar(u.name) || limpiar(u.name).length < 2) return res.status(400).json({ message: 'El nombre es obligatorio' });
+  if (!limpiarNombre(u.name) || limpiarNombre(u.name).length < 2) return res.status(400).json({ message: 'El nombre es obligatorio' });
   const error = validarApellidos(u);
   if (error) return res.status(400).json({ message: error });
   await db('UPDATE user SET name=?, primer_apellido=?, segundo_apellido=? WHERE id=?',
-    [limpiar(u.name), limpiar(u.primer_apellido), limpiar(u.segundo_apellido) || null, req.usuario.id]);
+    [limpiarNombre(u.name), limpiarNombre(u.primer_apellido), limpiarNombre(u.segundo_apellido) || null, req.usuario.id]);
   const f = await db('SELECT id, name, primer_apellido, segundo_apellido, email, role, id_club, gestion FROM user WHERE id=?', [req.usuario.id]);
   const rol = f[0].role === 'user' ? ROLES.DELEGADO : f[0].role;
   res.status(200).json({ message: 'Datos actualizados', token: firmar(datosToken({ ...f[0], role: rol }, true)) });

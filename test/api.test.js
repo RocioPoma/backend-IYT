@@ -106,7 +106,7 @@ test('apellidos: el primero es obligatorio y el usuario antiguo debe completarlo
   const ok = await request(app).post('/user/signup').send({ name: 'Juan', primer_apellido: 'Condori', email: 'j@x.com', password: 'secreto1' });
   assert.equal(ok.status, 200);
   const [u] = await db("SELECT primer_apellido, segundo_apellido FROM user WHERE email='j@x.com'");
-  assert.equal(u.primer_apellido, 'Condori');
+  assert.equal(u.primer_apellido, 'CONDORI'); // siempre en mayúsculas
   assert.equal(u.segundo_apellido, null);
 
   // El administrador de prueba no tiene apellido: al ingresar se le pide completarlo
@@ -116,7 +116,7 @@ test('apellidos: el primero es obligatorio y el usuario antiguo debe completarlo
     .send({ name: 'Admin', primer_apellido: 'Poma', segundo_apellido: 'Silvestre' });
   assert.equal(r.status, 200);
   const datos = JSON.parse(Buffer.from(r.body.token.split('.')[1], 'base64url').toString());
-  assert.equal(datos.nombre, 'Admin Poma Silvestre');
+  assert.equal(datos.nombre, 'ADMIN POMA SILVESTRE');
   assert.equal(datos.perfil_incompleto, undefined);
   await db("UPDATE user SET primer_apellido=NULL, segundo_apellido=NULL WHERE email='admin@iyt.bo'");
 });
@@ -389,7 +389,7 @@ test('delegado: solicitud de alta de jugador → comité observa → corrige →
     .send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT * FROM jugador WHERE ci='7770001'");
   assert.equal(j.clubId, ids.clubs[0]);
-  assert.equal(j.ap_materno, 'Mamani');
+  assert.equal(j.ap_materno, 'MAMANI');
   assert.equal(j.status, 'true');
   assert.ok(j.documento);
 });
@@ -398,7 +398,7 @@ test('delegado: actualización de jugador (no cambia CI ni club) y solo se aplic
   const r = await request(app).post('/solicitudjugador/actualizacion').set('Authorization', `Bearer ${tokenDelegadoActual()}`)
     .field('ci', '7770001').field('nombre', 'Ana María').field('id_club', String(ids.clubs[2])).field('enviar', 'true');
   assert.equal(r.status, 200, r.text);
-  assert.equal((await db("SELECT nombre FROM jugador WHERE ci='7770001'"))[0].nombre, 'Ana'); // todavía no cambia
+  assert.equal((await db("SELECT nombre FROM jugador WHERE ci='7770001'"))[0].nombre, 'ANA'); // todavía no cambia
   // jugador de otro club: no
   const ajeno = await request(app).post('/solicitudjugador/actualizacion').set('Authorization', `Bearer ${tokenDelegadoActual()}`)
     .field('ci', '222').field('nombre', 'X');
@@ -412,7 +412,7 @@ test('delegado: actualización de jugador (no cambia CI ni club) y solo se aplic
   const comite = (await request(app).post('/user/login').send({ email: 'comite@iyt.bo', password: 'clave123' })).body.token;
   await request(app).patch(`/solicitudjugador/revisar/${r.body.id}`).set('Authorization', `Bearer ${comite}`)
     .send({ decision: 'aceptar' }).expect(200);
-  assert.equal((await db("SELECT nombre FROM jugador WHERE ci='7770001'"))[0].nombre, 'Ana'); // falta el visto bueno
+  assert.equal((await db("SELECT nombre FROM jugador WHERE ci='7770001'"))[0].nombre, 'ANA'); // falta el visto bueno
   // el disciplinario observa: vuelve al delegado con el comentario
   const disc = await tokenDe('disc@iyt.bo');
   await request(app).patch(`/solicitudjugador/revisar-final/${r.body.id}`).set('Authorization', `Bearer ${disc}`)
@@ -426,7 +426,7 @@ test('delegado: actualización de jugador (no cambia CI ni club) y solo se aplic
   await request(app).patch(`/solicitudjugador/revisar-final/${r.body.id}`).set('Authorization', `Bearer ${disc}`)
     .send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT nombre, clubId FROM jugador WHERE ci='7770001'");
-  assert.equal(j.nombre, 'Ana María');
+  assert.equal(j.nombre, 'ANA MARÍA');
   assert.equal(j.clubId, ids.clubs[0]);
 });
 
@@ -594,7 +594,7 @@ test('el comité técnico puede corregir una solicitud pendiente antes de acepta
   // el administrador también puede dar el visto bueno final
   await A(request(app).patch(`/solicitudjugador/revisar-final/${id}`)).send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT nombre FROM jugador WHERE ci='8880001'");
-  assert.equal(j.nombre, 'Juan');
+  assert.equal(j.nombre, 'JUAN');
 });
 
 test('comité técnico: modifica solo los campeonatos de su gestión; los demás son de consulta', async () => {

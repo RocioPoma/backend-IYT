@@ -1,6 +1,7 @@
 const express = require("express");
 const connection = require('../connection');
 const { errorBD } = require('../libs/errores');
+const { mayusPersona } = require('../services/texto');
 const router = express.Router();
 const multer = require('../libs/multer');
 
@@ -18,7 +19,7 @@ router.get("/get", (req, res) => {
 
 //-------------------------------- AGREGAR ARBITRO--------------------------------
 router.post('/add', (req, res, next) => {
-    let arbitro = req.body;
+    let arbitro = mayusPersona(req.body);
     let datos = {};
     datos = {
         ci: arbitro.ci,
@@ -42,7 +43,7 @@ router.post('/add', (req, res, next) => {
 
 //------------------------ MODIFICAR ARBITRO---------------------------------------------------
 router.patch('/update', (req, res, next) => {
-    let arbitro = req.body;
+    let arbitro = mayusPersona(req.body);
     let datos = {};
     datos = {
         ci: arbitro.ci_mod || arbitro.ci,
@@ -90,7 +91,7 @@ router.delete('/delete/:ci', (req, res, next) => {
 
 //------------------CAMBIAR ESTADO DE ARBITRO---------------------------------------------------
 router.patch('/updateStatus', (req, res, next) => {
-    let arbitro = req.body;
+    let arbitro = mayusPersona(req.body);
     var query = "update arbitro set estado=? where ci=?";
     connection.query(query, [arbitro.status, arbitro.ci], (err, results) => {
         if (!err) {

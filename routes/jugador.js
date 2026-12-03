@@ -2,6 +2,7 @@ const express = require('express');
 const connection = require('../connection');
 const { errorBD } = require('../libs/errores');
 const router = express.Router();
+const { mayusPersona } = require('../services/texto');
 const { soloSuClub } = require('../services/club');
 
 const multer = require('../libs/multer');
@@ -32,7 +33,7 @@ router.get('/get', (req, res, next) => {
 //------------REGISTRAR JUGADOR ------------------------------------------------------------------------
 router.post('/add', multer.single('foto'), (req, res, next) => {
     const file = req.file;
-    let jugador = req.body;
+    let jugador = mayusPersona(req.body);
     let datos = {};
     let fecha = new Date(jugador.fecha_nacimiento); //convierte a tipo fecha
     if (!file) {
@@ -74,7 +75,7 @@ router.post('/add', multer.single('foto'), (req, res, next) => {
         }
     });
     /*
-    let jugador = req.body;
+    let jugador = mayusPersona(req.body);
     query = "insert into jugador (ci,nombre,ap_paterno,ap_materno,fecha_nacimiento,sexo,decendencia,clubId,fecha_habilitacion,foto,status) values(?,?,?,?,?,?,?,?,?,?,'true')";
     connection.query(query,[jugador.ci,jugador.nombre,jugador.ap_paterno,jugador.ap_materno,jugador.fecha_nacimiento,jugador.sexo,jugador.decendencia,jugador.clubId,jugador.fecha_habilitacion,jugador.foto],(err,results)=>{
         if(!err){
@@ -138,7 +139,7 @@ router.get('/getJugadoresByEdad/:id_club/:sexo/:edad_min/:edad_max', soloSuClub(
 //------------------------ MODIFICAR JUGADOR---------------------------------------------------
 router.patch('/update', multer.single('foto'), (req, res, next) => {
     const file = req.file;
-    let jugador = req.body;
+    let jugador = mayusPersona(req.body);
     let datos = {};
     let fecha = new Date(jugador.fecha_nacimiento);
 
@@ -186,7 +187,7 @@ router.patch('/update', multer.single('foto'), (req, res, next) => {
         }
     })
     /*
-       let jugador = req.body;
+       let jugador = mayusPersona(req.body);
        var query = "update jugador set ci=?,nombre=?,ap_paterno=?,ap_materno=?,fecha_nacimiento=?,sexo=?,decendencia=?,clubId=?,foto=? where ci=?";
        connection.query(query, [jugador.ci, jugador.nombre, jugador.ap_paterno, jugador.ap_materno, jugador.fecha_nacimiento, jugador.sexo, jugador.decendencia, jugador.clubId, jugador.foto, jugador.ci], (err, results) => {
            if (!err) {
@@ -223,7 +224,7 @@ router.patch('/foto/:ci', multer.single('foto'), async (req, res, next) => {
 //------------------------ MODIFICAR JUGADOR---------------------------------------------------
 router.patch('/subir_documento', multer.single('documento'), (req, res, next) => {
     const file = req.file;
-    let jugador = req.body;
+    let jugador = mayusPersona(req.body);
     let datos = {};
     let fecha = new Date(jugador.fecha_nacimiento);
 
@@ -291,7 +292,7 @@ router.delete('/delete/:ci', async (req, res, next) => {
 
 //------------------------ ACTUALIZAR JUGADOR DESPUES DE ELIMINAR---------------------------------------------------
 router.patch('/updateStatus', (req, res, next) => {
-    let jugador = req.body;
+    let jugador = mayusPersona(req.body);
     var query = "update jugador set status=? where ci=?";
     connection.query(query, [jugador.status, jugador.ci], (err, results) => {
         if (!err) {
