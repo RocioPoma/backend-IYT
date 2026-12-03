@@ -5,6 +5,8 @@ const ROLES = {
   COMITE: 'comite_tecnico',
   RESPONSABLE: 'responsable_categoria',
   DELEGADO: 'delegado',
+  // Ve todo y da el visto bueno final (aceptar u observar) a pases y solicitudes de jugadores
+  DISCIPLINARIO: 'comite_disciplinario',
 };
 
 const TODOS = Object.values(ROLES);
@@ -23,7 +25,9 @@ const GRUPOS = {
   // Auspiciadores (RF05.9.4: presidente del comité organizador)
   AUSPICIO: [ROLES.ADMIN, ROLES.COMITE, ROLES.PRESIDENTE],
   // Consulta de los módulos del comité técnico: el presidente ve todo (sin modificar) y genera reportes
-  VER_COMITE: [ROLES.ADMIN, ROLES.COMITE, ROLES.PRESIDENTE],
+  VER_COMITE: [ROLES.ADMIN, ROLES.COMITE, ROLES.PRESIDENTE, ROLES.DISCIPLINARIO],
+  // Visto bueno final de pases y solicitudes de jugadores (después del comité técnico)
+  REVISION_FINAL: [ROLES.ADMIN, ROLES.DISCIPLINARIO],
   // Disciplinas, categorías y series: el comité técnico solo las consulta
   CATALOGOS: [ROLES.ADMIN],
   // Normas / reglamento (RF12: presidente)
@@ -49,6 +53,6 @@ function requireRole(...roles) {
 }
 
 /** Compatibilidad con el código anterior: cualquier rol excepto delegado. */
-const checkRole = requireRole(ROLES.ADMIN, ROLES.PRESIDENTE, ROLES.COMITE, ROLES.RESPONSABLE);
+const checkRole = requireRole(ROLES.ADMIN, ROLES.PRESIDENTE, ROLES.COMITE, ROLES.RESPONSABLE, ROLES.DISCIPLINARIO);
 
 module.exports = { ROLES, GRUPOS, requireRole, rolValido, checkRole };

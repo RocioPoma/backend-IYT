@@ -10,16 +10,22 @@ const { eliminarConArchivos, reemplazarArchivo } = require('../libs/archivos');
 const storage = require('../services/storage');
 const { ROLES, GRUPOS, requireRole } = require('../services/checkRole');
 const { tieneColumna } = require('../services/esquema');
+const { gestionesDelPase } = require('../services/pases');
 
 const router = express.Router();
 const db = connection.consulta;
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const esDelegado = (req) => req.usuario && req.usuario.role === ROLES.DELEGADO;
-const ABIERTOS = ['solicitado', 'aceptado_origen'];
+// En trámite: no se puede pedir otro pase para el mismo jugador
+const ABIERTOS = ['solicitado', 'aceptado_origen', 'aprobado_tecnico'];
+// El club que lo pidió puede anularlo mientras el comité técnico no lo apruebe
+const ANULABLES = ['solicitado', 'aceptado_origen'];
 
-// ---- Duración, motivo y documentación (migración 007) ----
-const DURACIONES = ['1', '2', '3', '4', '5', 'definitivo'];
+// ---- Duración: definitivo o de 1 a 10 gestiones (migración 007) ----
+const DURACIONES = ['definitivo', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
 const hayDuracion = () => tieneColumna('pase_jugador', 'duracion');
+// Visto bueno final del comité disciplinario (migración 008)
+const hayDisciplinario = () => tieneColumna('pase_jugador', 'revisado_tecnico_por');
 
 /** Archivos recibidos: hoja de pase (`documento`) y documentación de respaldo (`documentacion`). */
 function archivo(req, campo) {
@@ -39,7 +45,7 @@ function datosDuracion(p) {
   const duracion = String(p.duracion || '').trim().toLowerCase();
   const motivo = String(p.motivo || '').trim();
   if (!DURACIONES.includes(duracion)) {
-    throw error(400, 'Seleccione la duración del pase (1 a 5 años o definitivo)');
+    throw error(400, 'Seleccione la duración del pase (definitivo o de 1 a 10 gestiones)');
   }
   if (duracion === 'definitivo' && motivo.length < 5) {
     throw error(400, 'Escriba el motivo del pase definitivo');
@@ -47,24 +53,19 @@ function datosDuracion(p) {
   return { duracion, motivo: motivo ? motivo.slice(0, 500) : null };
 }
 
-/** Texto de la duración y fecha en que vence (los pases definitivos no vencen). */
+/** Texto de la duración y última gestión que cubre el pase (los definitivos no vencen). */
 function conVencimiento(f) {
   if (!f.duracion) return f;
-  if (f.duracion === 'definitivo') return { ...f, duracion_texto: 'Definitivo', vence: null };
+  if (f.duracion === 'definitivo') return { ...f, duracion_texto: 'Pase definitivo', hasta_gestion: null };
   const n = Number(f.duracion);
-  // Se calcula sobre la fecha ya formateada por la base (dd-mm-aaaa) para no depender de la zona horaria
-  let vence = null;
-  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(f.fecha2 || '');
-  if (m) {
-    const anio = Number(m[3]) + n;
-    const bisiesto = (anio % 4 === 0 && anio % 100 !== 0) || anio % 400 === 0;
-    const dia = m[1] === '29' && m[2] === '02' && !bisiesto ? '28' : m[1];
-    vence = `${dia}-${m[2]}-${anio}`;
-  }
+  // Antes de aprobarse se estima con el año de la solicitud
+  const anio = /(\d{4})$/.exec(f.fecha2 || '');
+  const hasta = f.gestion_fin || (anio ? Number(anio[1]) + n - 1 : null);
   return {
     ...f,
-    duracion_texto: n === 1 ? '1 año' : `${n} años`,
-    vence,
+    duracion_texto: n === 1 ? '1 gestión' : `${n} gestiones`,
+    hasta_gestion: hasta,
+    hasta_estimado: !f.gestion_fin,
   };
 }
 
@@ -110,7 +111,7 @@ router.get('/get', h(async (req, res) => {
   }
   const filas = await db(
     `${SELECT} ${filtro}
-     ORDER BY FIELD(pj.estado,'aceptado_origen','solicitado','aprobado','rechazado','anulado'), pj.fecha DESC, pj.id_pase DESC`,
+     ORDER BY FIELD(pj.estado,'aceptado_origen','aprobado_tecnico','solicitado','aprobado','cumplido','rechazado','anulado'), pj.fecha DESC, pj.id_pase DESC`,
     params
   );
   res.status(200).json(filas.map(conVencimiento));
@@ -190,7 +191,27 @@ router.patch('/responder/:id', multer.single('documento'), h(async (req, res) =>
   }
 }));
 
+/** Aplica el pase: el jugador pasa al nuevo club. Se usa en el último paso de la aprobación. */
+async function aplicarPase(pase, usuario, observacion) {
+  const gestiones = await gestionesDelPase(pase.duracion);
+  await connection.transaccion(async (tx) => {
+    const jug = (await tx.query('SELECT clubId FROM jugador WHERE ci=? FOR UPDATE', [pase.ci]))[0];
+    if (!jug) throw error(404, 'El jugador ya no existe');
+    if (String(jug.clubId) !== String(pase.id_club_solicitado)) throw error(400, 'El jugador ya no pertenece al club de origen');
+    await tx.query('UPDATE jugador SET clubId=? WHERE ci=?', [pase.id_club_solicitante, pase.ci]);
+    await tx.query('UPDATE pase_jugador SET ? WHERE id_pase=?', [{
+      estado: 'aprobado',
+      ...(observacion ? { observacion: String(observacion).trim().slice(0, 500) } : {}),
+      revisado_por: usuario.id,
+      fecha_revision: new Date(),
+      ...gestiones,
+    }, pase.id_pase]);
+  });
+}
+
 //------------ 3. REVISIÓN DEL COMITÉ TÉCNICO: aprobar o rechazar ------------
+// Con comité disciplinario, la aprobación del comité técnico deja el pase "aprobado_tecnico"
+// y el jugador cambia de club recién con el visto bueno final.
 router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => {
   const { decision, observacion } = req.body || {};
   const pase = await obtener(req.params.id);
@@ -205,16 +226,31 @@ router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => 
   }
   if (decision !== 'aprobar') throw error(400, 'Decisión inválida (aprobar o rechazar)');
 
-  await connection.transaccion(async (tx) => {
-    const jug = (await tx.query('SELECT clubId FROM jugador WHERE ci=? FOR UPDATE', [pase.ci]))[0];
-    if (!jug) throw error(404, 'El jugador ya no existe');
-    if (String(jug.clubId) !== String(pase.id_club_solicitado)) throw error(400, 'El jugador ya no pertenece al club de origen');
-    await tx.query('UPDATE jugador SET clubId=? WHERE ci=?', [pase.id_club_solicitante, pase.ci]);
-    await tx.query(
-      "UPDATE pase_jugador SET estado='aprobado', observacion=COALESCE(?, observacion), revisado_por=?, fecha_revision=NOW() WHERE id_pase=?",
+  if (await hayDisciplinario()) {
+    await db(
+      "UPDATE pase_jugador SET estado='aprobado_tecnico', observacion=COALESCE(?, observacion), revisado_tecnico_por=?, fecha_revision_tecnico=NOW() WHERE id_pase=?",
       [observacion ? String(observacion).trim().slice(0, 500) : null, req.usuario.id, pase.id_pase]
     );
-  });
+    return res.status(200).json({ message: 'Pase aprobado por el comité técnico. Falta el visto bueno del comité disciplinario.' });
+  }
+  await aplicarPase(pase, req.usuario, observacion);
+  res.status(200).json({ message: 'Pase aprobado. El jugador ahora pertenece al nuevo club.' });
+}));
+
+//------------ 4. VISTO BUENO FINAL DEL COMITÉ DISCIPLINARIO: aceptar u observar ------------
+router.patch('/revisar-final/:id', requireRole(GRUPOS.REVISION_FINAL), h(async (req, res) => {
+  const { decision, observacion } = req.body || {};
+  const pase = await obtener(req.params.id);
+  if (pase.estado !== 'aprobado_tecnico') throw error(400, 'Este pase no está esperando el visto bueno del comité disciplinario');
+  if (decision === 'observar') {
+    if (!observacion || String(observacion).trim().length < 3) throw error(400, 'Escriba el comentario de la observación');
+    // Vuelve al comité técnico para que lo corrija y lo apruebe otra vez
+    await db("UPDATE pase_jugador SET estado='aceptado_origen', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id_pase=?",
+      [`Observado por el comité disciplinario: ${String(observacion).trim()}`.slice(0, 500), req.usuario.id, pase.id_pase]);
+    return res.status(200).json({ message: 'Pase observado. Vuelve al comité técnico.' });
+  }
+  if (decision !== 'aceptar') throw error(400, 'Decisión inválida (aceptar u observar)');
+  await aplicarPase(pase, req.usuario, observacion);
   res.status(200).json({ message: 'Pase aprobado. El jugador ahora pertenece al nuevo club.' });
 }));
 
@@ -224,14 +260,17 @@ router.patch('/anular/:id', h(async (req, res) => {
   if (esDelegado(req) && String(pase.id_club_solicitante) !== String(req.usuario.id_club)) {
     throw error(403, 'Solo el club que solicitó el pase puede anularlo');
   }
-  if (!ABIERTOS.includes(pase.estado)) throw error(400, 'Este pase ya fue resuelto');
+  if (!ANULABLES.includes(pase.estado)) throw error(400, 'Este pase ya fue aprobado o resuelto; no se puede anular');
   await db("UPDATE pase_jugador SET estado='anulado' WHERE id_pase=?", [pase.id_pase]);
   res.status(200).json({ message: 'Solicitud de pase anulada' });
 }));
 
-//------------ REGISTRO DIRECTO POR EL COMITÉ (RF08.1): queda aprobado ------------
+//------------ REGISTRO DIRECTO POR EL COMITÉ (RF08.1) ------------
+// Sin comité disciplinario queda aprobado. Con comité disciplinario queda "aprobado_tecnico"
+// y el jugador cambia de club recién con el visto bueno final.
 router.post('/add', requireRole(GRUPOS.GESTION), multer.campos(['documento', 'documentacion']), h(async (req, res) => {
   const p = req.body || {};
+  let conVistoBueno = false;
   try {
     if (!p.ci || !p.id_club_solicitante || !p.id_club_solicitado) throw error(400, 'Faltan datos del pase (jugador y clubs)');
     if (String(p.id_club_solicitante) === String(p.id_club_solicitado)) {
@@ -239,28 +278,40 @@ router.post('/add', requireRole(GRUPOS.GESTION), multer.campos(['documento', 'do
     }
     const extra = (await hayDuracion()) ? { ...datosDuracion(p), documentacion: archivo(req, 'documentacion') } : {};
     if (!archivo(req, 'documento')) throw error(400, 'Debe adjuntar la hoja de pase firmada (RF08)');
+    conVistoBueno = await hayDisciplinario();
+    const gestiones = conVistoBueno ? {} : await gestionesDelPase(extra.duracion);
     await connection.transaccion(async (tx) => {
       const jug = await tx.query('SELECT clubId FROM jugador WHERE ci=? FOR UPDATE', [p.ci]);
       if (!jug.length) throw error(404, 'Jugador CI no encontrado');
+      if (conVistoBueno) {
+        const abiertos = await tx.query('SELECT id_pase FROM pase_jugador WHERE ci=? AND estado IN (?)', [p.ci, ABIERTOS]);
+        if (abiertos.length) throw error(400, 'Este jugador ya tiene un pase en trámite');
+      }
       await tx.query('INSERT INTO pase_jugador SET ?', [{
         id_club_solicitante: p.id_club_solicitante,
         id_club_solicitado: p.id_club_solicitado,
         ci: p.ci,
         fecha: p.fecha ? new Date(p.fecha) : new Date(),
         documento: archivo(req, 'documento'),
-        estado: 'aprobado',
+        estado: conVistoBueno ? 'aprobado_tecnico' : 'aprobado',
         solicitado_por: req.usuario.id,
-        revisado_por: req.usuario.id,
-        fecha_revision: new Date(),
+        ...(conVistoBueno
+          ? { revisado_tecnico_por: req.usuario.id, fecha_revision_tecnico: new Date() }
+          : { revisado_por: req.usuario.id, fecha_revision: new Date() }),
         ...extra,
+        ...gestiones,
       }]);
-      await tx.query('UPDATE jugador SET clubId=? WHERE ci=?', [p.id_club_solicitante, p.ci]);
+      if (!conVistoBueno) await tx.query('UPDATE jugador SET clubId=? WHERE ci=?', [p.id_club_solicitante, p.ci]);
     });
   } catch (e) {
     await borrarSubidos(req);
     throw e;
   }
-  res.status(200).json({ message: 'Pase Jugador agregado y Club ID actualizado con éxito' });
+  res.status(200).json({
+    message: conVistoBueno
+      ? 'Pase registrado. Falta el visto bueno del comité disciplinario para que el jugador cambie de club.'
+      : 'Pase Jugador agregado y Club ID actualizado con éxito',
+  });
 }));
 
 //------------ MODIFICAR PASE (RF08.2) — comité técnico ------------

@@ -71,6 +71,7 @@ const REGLAS = {
     // add y update llegan como formulario con archivo: se validan dentro de la ruta
     'DELETE /delete/:id': ['campeonato', (r) => r.params.id],
     'PATCH /updateStatus': ['campeonato', (r) => r.body.id],
+    'PATCH /estado': ['campeonato', (r) => r.body.id],
   },
   dcategoriascampeonato: {
     'POST /add': ['campeonato', (r) => r.body.id_campeonato],

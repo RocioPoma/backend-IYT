@@ -14,6 +14,7 @@ const db = connection.consulta;
 let tokenAdmin;
 let tokenDelegado;
 const tokenDelegadoActual = () => tokenDelegado;
+const tokenDe = async (email) => (await request(app).post('/user/login').send({ email, password: 'clave123' })).body.token;
 const ids = {};
 
 async function limpiar() {
@@ -43,6 +44,7 @@ before(async () => {
   await db("INSERT INTO user (name,email,password,status,role,id_club,gestion) VALUES ('Delegado','dele@iyt.bo','clave123','true','user',?,2026)", [ids.clubs[0]]);
   await db("INSERT INTO user (name,email,password,status,role,id_club,gestion) VALUES ('Delegado2','dele2@iyt.bo','clave123','true','delegado',?,2026)", [ids.clubs[1]]);
   await db("INSERT INTO user (name,email,password,status,role,gestion) VALUES ('Comite','comite@iyt.bo','clave123','true','comite_tecnico',2026)");
+  await db("INSERT INTO user (name,email,password,status,role,gestion) VALUES ('Disciplina','disc@iyt.bo','clave123','true','comite_disciplinario',2026)");
   await db("INSERT INTO jugador (ci,nombre,ap_paterno,ap_materno,fecha_nacimiento,sexo,clubId,status) VALUES ('111','Juan','Perez','Lopez','2000-01-01','Masculino',?,'true')", [ids.clubs[0]]);
   await db("INSERT INTO jugador (ci,nombre,ap_paterno,ap_materno,fecha_nacimiento,sexo,clubId,status) VALUES ('222','Luis','Coro','Mamani','2001-01-01','Masculino',?,'true')", [ids.clubs[1]]);
 });
@@ -291,13 +293,20 @@ test('pase de jugador exige la hoja firmada y cambia el club', async () => {
     .attach('documento', pdf, { filename: 'pase.pdf', contentType: 'application/pdf' })
     .attach('documentacion', pdf, { filename: 'respaldo.pdf', contentType: 'application/pdf' });
   assert.equal(r.status, 200, r.text);
+  // el jugador cambia de club recién con el visto bueno del comité disciplinario
+  assert.equal((await db("SELECT clubId FROM jugador WHERE ci='222'"))[0].clubId, ids.clubs[1]);
+  const [pd] = await db("SELECT id_pase, estado FROM pase_jugador WHERE ci='222'");
+  assert.equal(pd.estado, 'aprobado_tecnico');
+  await request(app).patch(`/pase/revisar-final/${pd.id_pase}`).set('Authorization', `Bearer ${await tokenDe('disc@iyt.bo')}`)
+    .send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT clubId FROM jugador WHERE ci='222'");
   assert.equal(j.clubId, ids.clubs[2]);
   const lista = (await request(app).get('/pase/get').set('Authorization', `Bearer ${tokenAdmin}`)).body;
   assert.equal(lista.length, 1);
   assert.equal(lista[0].duracion, '2');
-  assert.equal(lista[0].duracion_texto, '2 años');
-  assert.equal(lista[0].vence, lista[0].fecha2.replace(/\d{4}$/, (a) => String(Number(a) + 2)));
+  assert.equal(lista[0].duracion_texto, '2 gestiones');
+  assert.equal(lista[0].gestion_inicio, 2026); // gestión del campeonato en inscripciones
+  assert.equal(lista[0].hasta_gestion, 2027);
   assert.ok(lista[0].documentacion);
   // la documentación del pase es privada: sin sesión no se entrega
   await request(app).get(`/uploads/img/${lista[0].documentacion}`).expect(401);
@@ -366,6 +375,18 @@ test('delegado: solicitud de alta de jugador → comité observa → corrige →
   await request(app).patch(`/solicitudjugador/solicitar/${sol.id}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).expect(200);
   await request(app).patch(`/solicitudjugador/revisar/${sol.id}`).set('Authorization', `Bearer ${comite}`)
     .send({ decision: 'aceptar' }).expect(200);
+  // falta el visto bueno del comité disciplinario: todavía no está en la lista oficial
+  assert.equal((await db("SELECT estado FROM jugador_solicitud WHERE id=?", [sol.id]))[0].estado, 'aprobado_tecnico');
+  assert.equal((await db("SELECT ci FROM jugador WHERE ci='7770001'")).length, 0);
+  const disc = await tokenDe('disc@iyt.bo');
+  // el comité técnico y el delegado no dan el visto bueno final; el disciplinario no revisa en lugar del técnico
+  await request(app).patch(`/solicitudjugador/revisar-final/${sol.id}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aceptar' }).expect(403);
+  await request(app).patch(`/solicitudjugador/revisar-final/${sol.id}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).send({ decision: 'aceptar' }).expect(403);
+  await request(app).patch(`/solicitudjugador/revisar/${sol.id}`).set('Authorization', `Bearer ${disc}`).send({ decision: 'aceptar' }).expect(403);
+  // el disciplinario ve las solicitudes
+  assert.equal((await request(app).get('/solicitudjugador/get').set('Authorization', `Bearer ${disc}`)).status, 200);
+  await request(app).patch(`/solicitudjugador/revisar-final/${sol.id}`).set('Authorization', `Bearer ${disc}`)
+    .send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT * FROM jugador WHERE ci='7770001'");
   assert.equal(j.clubId, ids.clubs[0]);
   assert.equal(j.ap_materno, 'Mamani');
@@ -390,6 +411,19 @@ test('delegado: actualización de jugador (no cambia CI ni club) y solo se aplic
 
   const comite = (await request(app).post('/user/login').send({ email: 'comite@iyt.bo', password: 'clave123' })).body.token;
   await request(app).patch(`/solicitudjugador/revisar/${r.body.id}`).set('Authorization', `Bearer ${comite}`)
+    .send({ decision: 'aceptar' }).expect(200);
+  assert.equal((await db("SELECT nombre FROM jugador WHERE ci='7770001'"))[0].nombre, 'Ana'); // falta el visto bueno
+  // el disciplinario observa: vuelve al delegado con el comentario
+  const disc = await tokenDe('disc@iyt.bo');
+  await request(app).patch(`/solicitudjugador/revisar-final/${r.body.id}`).set('Authorization', `Bearer ${disc}`)
+    .send({ decision: 'observar', observacion: 'Revise el nombre' }).expect(200);
+  const [obs] = await db('SELECT estado, observacion FROM jugador_solicitud WHERE id=?', [r.body.id]);
+  assert.equal(obs.estado, 'observado');
+  assert.match(obs.observacion, /comité disciplinario: Revise el nombre/);
+  await request(app).patch(`/solicitudjugador/solicitar/${r.body.id}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).expect(200);
+  await request(app).patch(`/solicitudjugador/revisar/${r.body.id}`).set('Authorization', `Bearer ${comite}`)
+    .send({ decision: 'aceptar' }).expect(200);
+  await request(app).patch(`/solicitudjugador/revisar-final/${r.body.id}`).set('Authorization', `Bearer ${disc}`)
     .send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT nombre, clubId FROM jugador WHERE ci='7770001'");
   assert.equal(j.nombre, 'Ana María');
@@ -427,7 +461,19 @@ test('pase en 3 pasos: destino solicita, origen acepta, comité aprueba', async 
   // el delegado no puede dar la aprobación final
   await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).send({ decision: 'aprobar' }).expect(403);
   await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aprobar' }).expect(200);
+  assert.equal((await db("SELECT clubId FROM jugador WHERE ci='7770001'"))[0].clubId, ids.clubs[0]); // falta el visto bueno
+  // ya aprobado por el comité técnico: el club no puede anularlo
+  await request(app).patch(`/pase/anular/${p.id_pase}`).set('Authorization', `Bearer ${t2}`).expect(400);
+  const disc = await tokenDe('disc@iyt.bo');
+  // observado por el disciplinario: vuelve al comité técnico
+  await request(app).patch(`/pase/revisar-final/${p.id_pase}`).set('Authorization', `Bearer ${disc}`)
+    .send({ decision: 'observar', observacion: 'Falta la firma del club de origen' }).expect(200);
+  assert.equal((await db('SELECT estado FROM pase_jugador WHERE id_pase=?', [p.id_pase]))[0].estado, 'aceptado_origen');
+  await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aprobar' }).expect(200);
+  await request(app).patch(`/pase/revisar-final/${p.id_pase}`).set('Authorization', `Bearer ${disc}`).send({ decision: 'aceptar' }).expect(200);
   assert.equal((await db("SELECT clubId FROM jugador WHERE ci='7770001'"))[0].clubId, ids.clubs[1]);
+  // los pases definitivos no tienen gestión de regreso
+  assert.equal((await db('SELECT gestion_fin FROM pase_jugador WHERE id_pase=?', [p.id_pase]))[0].gestion_fin, null);
   // cada delegado ve solo los pases de su club
   const otros = (await request(app).get('/pase/get').set('Authorization', `Bearer ${t2}`)).body;
   assert.ok(otros.every((x) => [x.id_club_solicitante, x.id_club_solicitado].includes(ids.clubs[1])));
@@ -545,6 +591,8 @@ test('el comité técnico puede corregir una solicitud pendiente antes de acepta
   await D(request(app).patch(`/solicitudjugador/update/${id}`)).field({ nombre: 'Otro' }).expect(400);
   await A(request(app).patch(`/solicitudjugador/update/${id}`)).field({ nombre: 'Juan' }).expect(200);
   await A(request(app).patch(`/solicitudjugador/revisar/${id}`)).send({ decision: 'aceptar' }).expect(200);
+  // el administrador también puede dar el visto bueno final
+  await A(request(app).patch(`/solicitudjugador/revisar-final/${id}`)).send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT nombre FROM jugador WHERE ci='8880001'");
   assert.equal(j.nombre, 'Juan');
 });
@@ -615,4 +663,59 @@ test('presidente: consulta los módulos del comité pero no modifica; disciplina
   await request(app).get('/disciplina/get').set('Authorization', `Bearer ${C}`).expect(200);
   await request(app).post('/disciplina/add').set('Authorization', `Bearer ${C}`).send({ nombre: 'Voley' }).expect(403);
   await request(app).post('/categoria/add').set('Authorization', `Bearer ${C}`).send({ nombre: 'Sub 20' }).expect(403);
+});
+
+test('estados del campeonato y regreso del jugador al cumplir las gestiones del pase', async () => {
+  const comite = await tokenDe('comite@iyt.bo');
+  const disc = await tokenDe('disc@iyt.bo');
+  const C = (r) => r.set('Authorization', `Bearer ${comite}`);
+  await C(request(app).patch('/campeonato/estado')).send({ id: ids.campeonato, estado: 'otro' }).expect(400);
+  await request(app).patch('/campeonato/estado').set('Authorization', `Bearer ${tokenDelegadoActual()}`)
+    .send({ id: ids.campeonato, estado: 'desarrollo' }).expect(403);
+  await C(request(app).patch('/campeonato/estado')).send({ id: ids.campeonato, estado: 'desarrollo' }).expect(200);
+  const camp = (await request(app).get('/campeonato/get')).body.find((c) => c.id === ids.campeonato);
+  assert.equal(camp.estado, 'desarrollo');
+
+  // pase por 1 gestión: el jugador 111 pasa del club 0 al club 2
+  const [j0] = await db("SELECT clubId FROM jugador WHERE ci='111'");
+  const origen = j0.clubId;
+  const destino = ids.clubs.find((c) => c !== origen);
+  const pdf = Buffer.from('%PDF-1.4\n%pase\n');
+  await C(request(app).post('/pase/add')).field('ci', '111').field('id_club_solicitante', String(destino))
+    .field('id_club_solicitado', String(origen)).field('duracion', '1')
+    .attach('documento', pdf, { filename: 'pase.pdf', contentType: 'application/pdf' }).expect(200);
+  const [p] = await db("SELECT id_pase FROM pase_jugador WHERE ci='111' ORDER BY id_pase DESC LIMIT 1");
+  await request(app).patch(`/pase/revisar-final/${p.id_pase}`).set('Authorization', `Bearer ${disc}`).send({ decision: 'aceptar' }).expect(200);
+  const [ap] = await db('SELECT estado, gestion_inicio, gestion_fin FROM pase_jugador WHERE id_pase=?', [p.id_pase]);
+  assert.deepEqual([ap.estado, ap.gestion_inicio, ap.gestion_fin], ['aprobado', 2026, 2026]);
+  assert.equal((await db("SELECT clubId FROM jugador WHERE ci='111'"))[0].clubId, destino);
+
+  // al finalizar el campeonato de la gestión 2026, regresa a su club de origen
+  const fin = await C(request(app).patch('/campeonato/estado')).send({ id: ids.campeonato, estado: 'finalizado' }).expect(200);
+  assert.match(fin.body.message, /1 jugador/);
+  assert.equal((await db("SELECT clubId FROM jugador WHERE ci='111'"))[0].clubId, origen);
+  const [cumplido] = await db('SELECT estado, fecha_regreso FROM pase_jugador WHERE id_pase=?', [p.id_pase]);
+  assert.equal(cumplido.estado, 'cumplido');
+  assert.ok(cumplido.fecha_regreso);
+  // el pase de 2 gestiones (hasta 2027) sigue vigente
+  assert.equal((await db("SELECT estado FROM pase_jugador WHERE ci='222'"))[0].estado, 'aprobado');
+  await C(request(app).patch('/campeonato/estado')).send({ id: ids.campeonato, estado: 'inscripciones' }).expect(200);
+});
+
+test('clubs y delegados: directorio con celular y logo solo del propio club', async () => {
+  await db("UPDATE user SET contactNumber='71234567' WHERE email='dele2@iyt.bo'");
+  await request(app).get('/club/directorio').expect(401);
+  const r = await request(app).get('/club/directorio').set('Authorization', `Bearer ${tokenDelegadoActual()}`).expect(200);
+  assert.equal(r.body.gestion, 2026);
+  const club1 = r.body.clubs.find((c) => c.id === ids.clubs[1]);
+  assert.deepEqual(club1.delegados.map((d) => d.celular), ['71234567']);
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201ad4e8d2a0000000049454e44ae426082', 'hex');
+  const logo = await request(app).patch('/club/mi-logo').set('Authorization', `Bearer ${tokenDelegadoActual()}`)
+    .attach('logo', png, { filename: 'logo.png', contentType: 'image/png' });
+  assert.equal(logo.status, 200, logo.text);
+  const [c0] = await db('SELECT logo FROM club WHERE id=?', [ids.clubs[0]]);
+  assert.equal(c0.logo, logo.body.logo);
+  // el comité no usa esta ruta (tiene la gestión de clubs)
+  await request(app).patch('/club/mi-logo').set('Authorization', `Bearer ${await tokenDe('comite@iyt.bo')}`)
+    .attach('logo', png, { filename: 'logo.png', contentType: 'image/png' }).expect(403);
 });

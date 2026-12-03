@@ -9,7 +9,7 @@ const connection = require('./connection');
 const storage = require('./services/storage');
 const { politica } = require('./services/politica');
 const { limitarGestion, REGLAS: REGLAS_GESTION } = require('./services/gestion');
-const { GRUPOS } = require('./services/checkRole');
+const { GRUPOS, ROLES } = require('./services/checkRole');
 
 const app = express();
 app.set('trust proxy', 1); // detrás de Render / Nginx
@@ -55,7 +55,12 @@ app.use('/bitacora', require('./routes/bitacora'));
 const modulos = [
   ['/user', 'user', null], // la ruta de usuarios define su propia seguridad
   ['/dashboard', 'dashboard', { lectura: 'auth', escritura: null }],
-  ['/club', 'club', { lectura: 'public', escritura: GRUPOS.GESTION }],
+  ['/club', 'club', {
+    lectura: 'public',
+    escritura: GRUPOS.GESTION,
+    // Directorio con celulares (solo con sesión) y logo del propio club (delegado)
+    reglas: { 'GET /directorio': 'auth', 'PATCH /mi-logo': [ROLES.DELEGADO] },
+  }],
   ['/jugador', 'jugador', { lectura: 'auth', escritura: GRUPOS.GESTION }],
   ['/campeonato', 'campeonato', { lectura: 'public', escritura: GRUPOS.GESTION }],
   ['/dcampeonato', 'detallecampeonato', { lectura: 'public', escritura: null }],
@@ -69,9 +74,17 @@ const modulos = [
   ['/reglamento', 'reglamento', { lectura: 'auth', escritura: GRUPOS.NORMAS }],
   ['/auspiciador', 'auspiciador', { lectura: 'public', escritura: GRUPOS.AUSPICIO }],
   // Delegado: solicita y responde pases; el comité aprueba (la ruta valida cada paso)
-  ['/pase', 'pase_jugador', { lectura: 'auth', escritura: GRUPOS.EQUIPOS }],
+  ['/pase', 'pase_jugador', {
+    lectura: 'auth',
+    escritura: GRUPOS.EQUIPOS,
+    reglas: { 'PATCH /revisar-final': GRUPOS.REVISION_FINAL },
+  }],
   // Altas y actualizaciones de jugadores enviadas por el delegado; el comité las revisa
-  ['/solicitudjugador', 'jugador_solicitud', { lectura: [...GRUPOS.EQUIPOS, 'presidente'], escritura: GRUPOS.EQUIPOS }],
+  ['/solicitudjugador', 'jugador_solicitud', {
+    lectura: [...GRUPOS.EQUIPOS, ROLES.PRESIDENTE, ROLES.DISCIPLINARIO],
+    escritura: GRUPOS.EQUIPOS,
+    reglas: { 'PATCH /revisar-final': GRUPOS.REVISION_FINAL },
+  }],
   ['/equipo', 'equipo', { lectura: 'public', escritura: GRUPOS.EQUIPOS }],
   ['/equipojugador', 'equipo_jugador', {
     lectura: 'auth',

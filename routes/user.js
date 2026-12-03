@@ -109,14 +109,14 @@ async function soloDelegadoParaComite(req, idUsuario) {
 }
 
 //------------ LISTAR USUARIOS (RF02.1) — administrador (todos) y comité técnico (delegados) ------------
-router.get('/get', authenticateToken, requireRole([...GESTORES, ROLES.PRESIDENTE]), h(async (req, res) => {
+router.get('/get', authenticateToken, requireRole([...GESTORES, ROLES.PRESIDENTE, ROLES.DISCIPLINARIO]), h(async (req, res) => {
   const ap = (await hayApellidos()) ? 'u.primer_apellido, u.segundo_apellido,' : '';
   const filas = await db(`
     SELECT u.id, u.name, ${ap} u.email, u.contactNumber, u.status, u.role, u.fecha_registro, u.gestion,
            c.nombre AS NombreClub, c.id AS clubId
     FROM user u
     LEFT JOIN club c ON u.id_club = c.id
-    ${esComite(req) || req.usuario.role === ROLES.PRESIDENTE ? "WHERE u.role IN ('delegado', 'user')" : ''}
+    ${esComite(req) || [ROLES.PRESIDENTE, ROLES.DISCIPLINARIO].includes(req.usuario.role) ? "WHERE u.role IN ('delegado', 'user')" : ''}
     ORDER BY u.name`);
   res.status(200).json(filas);
 }));

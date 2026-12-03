@@ -10,6 +10,8 @@ const { eliminarConArchivos, reemplazarArchivo } = require('../libs/archivos');
 
 // El comité técnico solo crea o modifica campeonatos de su gestión (también al cambiarle la gestión)
 const { validarGestionComite, gestionDe } = require('../services/gestion');
+const { tieneColumna } = require('../services/esquema');
+const { devolverPasesCumplidos } = require('../services/pases');
 const storageGestion = require('../services/storage');
 function soloGestionPropia(esEdicion) {
     return async (req, res, next) => {
@@ -44,8 +46,10 @@ const CAMPOS_ANFITRION = `c.numero_romano, c.comunidad_anfitriona, c.id_club_anf
     ca.nombre AS club_anfitrion, ca.logo AS logo_club_anfitrion`;
 
 //------------LISTAR CAMPEONATO------------------------------------------------------------------------
-router.get('/get',(req,res,next)=>{
-    var query = "SELECT c.id,c.nombre_campeonato, c.fecha_inicio,c.fecha_fin, DATE_FORMAT(c.fecha_inicio, '%d-%m-%Y') as fecha_i,DATE_FORMAT(c.fecha_fin, '%d-%m-%Y') as fecha_f, c.convocatoria,c.gestion, c.status, " + CAMPOS_ANFITRION
+router.get('/get', async (req, res, next) => {
+    let conEstado = false;
+    try { conEstado = await tieneColumna('campeonato', 'estado'); } catch (e) { return next(e); }
+    var query = "SELECT c.id,c.nombre_campeonato, c.fecha_inicio,c.fecha_fin, DATE_FORMAT(c.fecha_inicio, '%d-%m-%Y') as fecha_i,DATE_FORMAT(c.fecha_fin, '%d-%m-%Y') as fecha_f, c.convocatoria,c.gestion, c.status, " + (conEstado ? 'c.estado, ' : '') + CAMPOS_ANFITRION
     +" FROM campeonato c LEFT JOIN club ca ON ca.id = c.id_club_anfitrion order by c.gestion DESC";
     connection.query(query,(err,results)=>{
         if(!err){
@@ -204,6 +208,33 @@ router.patch('/updateStatus',(req,res,next)=>{
         }
     })
 })
+
+//------------------  ESTADO DEL CAMPEONATO: inscripciones, desarrollo, finalizado, suspendido ------------------
+// Lo cambian el administrador y el comité técnico de esa gestión (la gestión se valida en services/gestion.js).
+// Al pasar a FINALIZADO, los jugadores cuyo pase por gestiones se cumple en esa gestión regresan a su club de origen.
+const ESTADOS_CAMPEONATO = ['inscripciones', 'desarrollo', 'finalizado', 'suspendido'];
+router.patch('/estado', async (req, res, next) => {
+    try {
+        const { id, estado } = req.body || {};
+        if (!(await tieneColumna('campeonato', 'estado'))) {
+            return res.status(409).json({ message: 'La base de datos aún no tiene el estado del campeonato (falta la migración 008)' });
+        }
+        if (!ESTADOS_CAMPEONATO.includes(estado)) {
+            return res.status(400).json({ message: 'Estado inválido (inscripciones, desarrollo, finalizado o suspendido)' });
+        }
+        const actual = await connection.consulta('SELECT gestion, estado FROM campeonato WHERE id=?', [id]);
+        if (!actual.length) return res.status(404).json({ message: 'Campeonato Id no encontrado' });
+        await connection.consulta('UPDATE campeonato SET estado=? WHERE id=?', [estado, id]);
+        let mensaje = 'Estado del campeonato actualizado';
+        if (estado === 'finalizado' && actual[0].estado !== 'finalizado') {
+            const devueltos = await devolverPasesCumplidos(actual[0].gestion);
+            if (devueltos) {
+                mensaje += `. ${devueltos} jugador(es) con pase cumplido regresaron a su club de origen`;
+            }
+        }
+        res.status(200).json({ message: mensaje });
+    } catch (e) { next(e); }
+});
 
 //------------------------ OBTENER CAMPEONATO SEGUN ID ---------------------------------------------------
 router.get('/getByIdc/:id', (req, res, next) => {

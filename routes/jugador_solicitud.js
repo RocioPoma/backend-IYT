@@ -7,12 +7,18 @@ const connection = require('../connection');
 const multer = require('../libs/multer');
 const storage = require('../services/storage');
 const { ROLES, GRUPOS, requireRole } = require('../services/checkRole');
+const { tieneColumna } = require('../services/esquema');
 
 const router = express.Router();
 const db = connection.consulta;
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-const ABIERTAS = ['borrador', 'pendiente', 'observado'];
+// En curso: no se puede abrir otra solicitud para el mismo CI
+const ABIERTAS = ['borrador', 'pendiente', 'observado', 'aprobado_tecnico'];
+// El delegado puede anularlas mientras el comité técnico no las apruebe
+const ANULABLES = ['borrador', 'pendiente', 'observado'];
+// Visto bueno final del comité disciplinario (migración 008)
+const hayDisciplinario = () => tieneColumna('jugador_solicitud', 'revisado_tecnico_por');
 const EDITABLES = ['borrador', 'observado'];
 const CAMPOS = ['nombre', 'ap_paterno', 'ap_materno', 'fecha_nacimiento', 'sexo', 'decendencia'];
 
@@ -87,7 +93,7 @@ router.get('/get', h(async (req, res) => {
   if (req.query.tipo) { cond.push('s.tipo=?'); params.push(req.query.tipo); }
   const filas = await db(
     `${SELECT} ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''}
-     ORDER BY FIELD(s.estado,'pendiente','observado','borrador','aprobado','anulado'), s.fecha_solicitud DESC, s.id DESC`,
+     ORDER BY FIELD(s.estado,'pendiente','aprobado_tecnico','observado','borrador','aprobado','anulado'), s.fecha_solicitud DESC, s.id DESC`,
     params
   );
   res.status(200).json(filas);
@@ -217,29 +223,15 @@ router.patch('/solicitar/:id', h(async (req, res) => {
 router.patch('/anular/:id', h(async (req, res) => {
   const sol = await obtener(req.params.id);
   verificarPropietario(req, sol);
-  if (!ABIERTAS.includes(sol.estado)) throw error(400, 'La solicitud ya fue resuelta');
+  if (!ANULABLES.includes(sol.estado)) throw error(400, 'La solicitud ya fue aprobada por el comité técnico o resuelta; no se puede anular');
   await db("UPDATE jugador_solicitud SET estado='anulado' WHERE id=?", [sol.id]);
   await storage.eliminarSeguro(sol.foto);
   await storage.eliminarSeguro(sol.documento);
   res.status(200).json({ message: 'Solicitud anulada' });
 }));
 
-//------------ REVISIÓN DEL COMITÉ TÉCNICO: aceptar u observar ------------
-router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => {
-  const { decision, observacion } = req.body || {};
-  const sol = await obtener(req.params.id);
-  if (sol.estado !== 'pendiente') throw error(400, 'Solo se pueden revisar solicitudes pendientes');
-
-  if (decision === 'observar') {
-    if (!observacion || String(observacion).trim().length < 3) throw error(400, 'Escriba el comentario de la observación');
-    await db(
-      "UPDATE jugador_solicitud SET estado='observado', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id=?",
-      [String(observacion).trim().slice(0, 500), req.usuario.id, sol.id]
-    );
-    return res.status(200).json({ message: 'Solicitud observada. El delegado verá su comentario.' });
-  }
-  if (decision !== 'aceptar') throw error(400, 'Decisión inválida (aceptar u observar)');
-
+/** Aplica la solicitud a la lista oficial (tabla jugador). Se usa en el último paso de la aprobación. */
+async function aplicarSolicitud(sol, usuario, observacion) {
   const reemplazados = [];
   await connection.transaccion(async (tx) => {
     const datos = Object.fromEntries(CAMPOS.map((c) => [c, sol[c]]));
@@ -261,14 +253,64 @@ router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => 
       await tx.query('UPDATE jugador SET ? WHERE ci=?', [cambios, sol.ci]);
     }
     await tx.query(
-      "UPDATE jugador_solicitud SET estado='aprobado', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id=?",
-      [observacion ? String(observacion).trim().slice(0, 500) : null, req.usuario.id, sol.id]
+      "UPDATE jugador_solicitud SET estado='aprobado', observacion=COALESCE(?, observacion), revisado_por=?, fecha_revision=NOW() WHERE id=?",
+      [observacion ? String(observacion).trim().slice(0, 500) : null, usuario.id, sol.id]
     );
   });
   for (const f of reemplazados) await storage.eliminarSeguro(f);
-  res.status(200).json({
-    message: sol.tipo === 'alta' ? 'Jugador aceptado y agregado a la lista oficial' : 'Actualización aceptada y aplicada a la lista oficial',
-  });
+}
+
+const MENSAJE_APLICADA = (sol) => (sol.tipo === 'alta'
+  ? 'Jugador aceptado y agregado a la lista oficial'
+  : 'Actualización aceptada y aplicada a la lista oficial');
+
+/** Observar: la solicitud vuelve al delegado con el comentario. */
+async function observar(sol, usuario, observacion, quien) {
+  if (!observacion || String(observacion).trim().length < 3) throw error(400, 'Escriba el comentario de la observación');
+  const texto = quien ? `${quien}: ${String(observacion).trim()}` : String(observacion).trim();
+  await db(
+    "UPDATE jugador_solicitud SET estado='observado', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id=?",
+    [texto.slice(0, 500), usuario.id, sol.id]
+  );
+}
+
+//------------ REVISIÓN DEL COMITÉ TÉCNICO: aceptar u observar ------------
+// Con comité disciplinario, la aceptación del comité técnico deja la solicitud "aprobado_tecnico"
+// y el jugador entra a la lista oficial recién con el visto bueno final.
+router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => {
+  const { decision, observacion } = req.body || {};
+  const sol = await obtener(req.params.id);
+  if (sol.estado !== 'pendiente') throw error(400, 'Solo se pueden revisar solicitudes pendientes');
+
+  if (decision === 'observar') {
+    await observar(sol, req.usuario, observacion);
+    return res.status(200).json({ message: 'Solicitud observada. El delegado verá su comentario.' });
+  }
+  if (decision !== 'aceptar') throw error(400, 'Decisión inválida (aceptar u observar)');
+
+  if (await hayDisciplinario()) {
+    await db(
+      "UPDATE jugador_solicitud SET estado='aprobado_tecnico', observacion=?, revisado_tecnico_por=?, fecha_revision_tecnico=NOW() WHERE id=?",
+      [observacion ? String(observacion).trim().slice(0, 500) : null, req.usuario.id, sol.id]
+    );
+    return res.status(200).json({ message: 'Aceptada por el comité técnico. Falta el visto bueno del comité disciplinario.' });
+  }
+  await aplicarSolicitud(sol, req.usuario, observacion);
+  res.status(200).json({ message: MENSAJE_APLICADA(sol) });
+}));
+
+//------------ VISTO BUENO FINAL DEL COMITÉ DISCIPLINARIO: aceptar u observar ------------
+router.patch('/revisar-final/:id', requireRole(GRUPOS.REVISION_FINAL), h(async (req, res) => {
+  const { decision, observacion } = req.body || {};
+  const sol = await obtener(req.params.id);
+  if (sol.estado !== 'aprobado_tecnico') throw error(400, 'Esta solicitud no está esperando el visto bueno del comité disciplinario');
+  if (decision === 'observar') {
+    await observar(sol, req.usuario, observacion, 'Observado por el comité disciplinario');
+    return res.status(200).json({ message: 'Solicitud observada. El delegado verá el comentario y deberá enviarla otra vez.' });
+  }
+  if (decision !== 'aceptar') throw error(400, 'Decisión inválida (aceptar u observar)');
+  await aplicarSolicitud(sol, req.usuario, observacion);
+  res.status(200).json({ message: MENSAJE_APLICADA(sol) });
 }));
 
 module.exports = router;
