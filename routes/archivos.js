@@ -7,6 +7,7 @@ const path = require('path');
 const connection = require('../connection');
 const storage = require('../services/storage');
 const { verificar } = require('../services/authentication');
+const { tieneColumna } = require('../services/esquema');
 
 const router = express.Router();
 
@@ -59,12 +60,14 @@ async function esPrivadoCache(nombre) {
 }
 
 async function esPrivado(nombre) {
+  const conDocumentacion = await tieneColumna('pase_jugador', 'documentacion');
   const filas = await connection.consulta(
     `SELECT 1 FROM jugador WHERE documento = ?
      UNION ALL SELECT 1 FROM pase_jugador WHERE documento = ?
+     ${conDocumentacion ? 'UNION ALL SELECT 1 FROM pase_jugador WHERE documentacion = ?' : ''}
      UNION ALL SELECT 1 FROM jugador_solicitud WHERE (documento = ? OR foto = ?) AND estado <> 'aprobado'
      LIMIT 1`,
-    [nombre, nombre, nombre, nombre]
+    conDocumentacion ? [nombre, nombre, nombre, nombre, nombre] : [nombre, nombre, nombre, nombre]
   );
   return filas.length > 0;
 }

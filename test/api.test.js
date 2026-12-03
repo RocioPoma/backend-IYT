@@ -287,12 +287,20 @@ test('pase de jugador exige la hoja firmada y cambia el club', async () => {
   const pdf = Buffer.from('%PDF-1.4\n%pase\n');
   const r = await request(app).post('/pase/add').set('Authorization', `Bearer ${tokenAdmin}`)
     .field('ci', '222').field('id_club_solicitante', String(ids.clubs[2])).field('id_club_solicitado', String(ids.clubs[1]))
-    .field('fecha', '2026-11-13').attach('documento', pdf, { filename: 'pase.pdf', contentType: 'application/pdf' });
+    .field('fecha', '2026-11-13').field('duracion', '2')
+    .attach('documento', pdf, { filename: 'pase.pdf', contentType: 'application/pdf' })
+    .attach('documentacion', pdf, { filename: 'respaldo.pdf', contentType: 'application/pdf' });
   assert.equal(r.status, 200, r.text);
   const [j] = await db("SELECT clubId FROM jugador WHERE ci='222'");
   assert.equal(j.clubId, ids.clubs[2]);
   const lista = (await request(app).get('/pase/get').set('Authorization', `Bearer ${tokenAdmin}`)).body;
   assert.equal(lista.length, 1);
+  assert.equal(lista[0].duracion, '2');
+  assert.equal(lista[0].duracion_texto, '2 años');
+  assert.equal(lista[0].vence, lista[0].fecha2.replace(/\d{4}$/, (a) => String(Number(a) + 2)));
+  assert.ok(lista[0].documentacion);
+  // la documentación del pase es privada: sin sesión no se entrega
+  await request(app).get(`/uploads/img/${lista[0].documentacion}`).expect(401);
 });
 
 test('renovar sesión y cambiar contraseña', async () => {
@@ -395,10 +403,20 @@ test('pase en 3 pasos: destino solicita, origen acepta, comité aprueba', async 
   assert.equal(busca.status, 200);
   assert.equal(busca.body.fecha_nacimiento, undefined);
 
-  await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').expect(200);
-  await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').expect(400); // ya en trámite
+  // la duración es obligatoria y el pase definitivo exige motivo
+  const sinDuracion = await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001');
+  assert.equal(sinDuracion.status, 400);
+  assert.match(sinDuracion.body.message, /duración/);
+  const sinMotivo = await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').field('duracion', 'definitivo');
+  assert.equal(sinMotivo.status, 400);
+  assert.match(sinMotivo.body.message, /motivo/);
+  await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001')
+    .field('duracion', 'definitivo').field('motivo', 'Cambio de residencia a la comunidad').expect(200);
+  await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').field('duracion', '1').expect(400); // ya en trámite
   const [p] = await db("SELECT * FROM pase_jugador WHERE ci='7770001'");
   assert.equal(p.estado, 'solicitado');
+  assert.equal(p.duracion, 'definitivo');
+  assert.equal(p.motivo, 'Cambio de residencia a la comunidad');
   assert.equal(p.id_club_solicitado, ids.clubs[0]);
   // el comité no puede aprobar antes que el club de origen
   await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aprobar' }).expect(400);

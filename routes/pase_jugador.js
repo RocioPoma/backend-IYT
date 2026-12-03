@@ -9,12 +9,64 @@ const multer = require('../libs/multer');
 const { eliminarConArchivos, reemplazarArchivo } = require('../libs/archivos');
 const storage = require('../services/storage');
 const { ROLES, GRUPOS, requireRole } = require('../services/checkRole');
+const { tieneColumna } = require('../services/esquema');
 
 const router = express.Router();
 const db = connection.consulta;
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const esDelegado = (req) => req.usuario && req.usuario.role === ROLES.DELEGADO;
 const ABIERTOS = ['solicitado', 'aceptado_origen'];
+
+// ---- Duración, motivo y documentación (migración 007) ----
+const DURACIONES = ['1', '2', '3', '4', '5', 'definitivo'];
+const hayDuracion = () => tieneColumna('pase_jugador', 'duracion');
+
+/** Archivos recibidos: hoja de pase (`documento`) y documentación de respaldo (`documentacion`). */
+function archivo(req, campo) {
+  if (req.files && req.files[campo] && req.files[campo][0]) return req.files[campo][0].filename;
+  if (req.file && req.file.fieldname === campo) return req.file.filename;
+  return null;
+}
+async function borrarSubidos(req) {
+  const nombres = [];
+  if (req.file) nombres.push(req.file.filename);
+  for (const lista of Object.values(req.files || {})) for (const f of lista) nombres.push(f.filename);
+  for (const n of nombres) await storage.eliminarSeguro(n);
+}
+
+/** Valida duración y motivo. El motivo es obligatorio cuando el pase es definitivo. */
+function datosDuracion(p) {
+  const duracion = String(p.duracion || '').trim().toLowerCase();
+  const motivo = String(p.motivo || '').trim();
+  if (!DURACIONES.includes(duracion)) {
+    throw error(400, 'Seleccione la duración del pase (1 a 5 años o definitivo)');
+  }
+  if (duracion === 'definitivo' && motivo.length < 5) {
+    throw error(400, 'Escriba el motivo del pase definitivo');
+  }
+  return { duracion, motivo: motivo ? motivo.slice(0, 500) : null };
+}
+
+/** Texto de la duración y fecha en que vence (los pases definitivos no vencen). */
+function conVencimiento(f) {
+  if (!f.duracion) return f;
+  if (f.duracion === 'definitivo') return { ...f, duracion_texto: 'Definitivo', vence: null };
+  const n = Number(f.duracion);
+  // Se calcula sobre la fecha ya formateada por la base (dd-mm-aaaa) para no depender de la zona horaria
+  let vence = null;
+  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(f.fecha2 || '');
+  if (m) {
+    const anio = Number(m[3]) + n;
+    const bisiesto = (anio % 4 === 0 && anio % 100 !== 0) || anio % 400 === 0;
+    const dia = m[1] === '29' && m[2] === '02' && !bisiesto ? '28' : m[1];
+    vence = `${dia}-${m[2]}-${anio}`;
+  }
+  return {
+    ...f,
+    duracion_texto: n === 1 ? '1 año' : `${n} años`,
+    vence,
+  };
+}
 
 function error(status, message) {
   const e = new Error(message);
@@ -56,11 +108,12 @@ router.get('/get', h(async (req, res) => {
     filtro += `${filtro ? ' AND' : 'WHERE'} pj.estado IN (?)`;
     params.push(String(req.query.estado).split(','));
   }
-  res.status(200).json(await db(
+  const filas = await db(
     `${SELECT} ${filtro}
      ORDER BY FIELD(pj.estado,'aceptado_origen','solicitado','aprobado','rechazado','anulado'), pj.fecha DESC, pj.id_pase DESC`,
     params
-  ));
+  );
+  res.status(200).json(filas.map(conVencimiento));
 }));
 
 //------------ BUSCAR JUGADOR POR CI (para solicitar un pase) ------------
@@ -76,9 +129,11 @@ router.get('/buscarJugador/:ci', h(async (req, res) => {
 }));
 
 //------------ 1. SOLICITAR PASE (delegado del club de destino) ------------
-router.post('/solicitar', multer.single('documento'), h(async (req, res) => {
+router.post('/solicitar', multer.campos(['documento', 'documentacion']), h(async (req, res) => {
   const p = req.body || {};
   try {
+    const conDuracion = await hayDuracion();
+    const extra = conDuracion ? { ...datosDuracion(p), documentacion: archivo(req, 'documentacion') } : {};
     const destino = esDelegado(req) ? req.usuario.id_club : p.id_club_solicitante;
     if (!destino) throw error(400, esDelegado(req) ? 'Su usuario no tiene un club asignado' : 'Seleccione el club de destino');
     const jug = (await db('SELECT ci, clubId FROM jugador WHERE ci=?', [String(p.ci || '').trim()]))[0];
@@ -92,14 +147,15 @@ router.post('/solicitar', multer.single('documento'), h(async (req, res) => {
       id_club_solicitado: jug.clubId,
       ci: jug.ci,
       fecha: p.fecha ? new Date(p.fecha) : new Date(),
-      documento: req.file ? req.file.filename : null,
+      documento: archivo(req, 'documento'),
       observacion: p.observacion ? String(p.observacion).slice(0, 500) : null,
       estado: 'solicitado',
       solicitado_por: req.usuario.id,
+      ...extra,
     }]);
     res.status(200).json({ message: 'Pase solicitado. Ahora debe aceptarlo el club de origen.' });
   } catch (e) {
-    if (req.file) await storage.eliminarSeguro(req.file.filename);
+    await borrarSubidos(req);
     throw e;
   }
 }));
@@ -174,14 +230,15 @@ router.patch('/anular/:id', h(async (req, res) => {
 }));
 
 //------------ REGISTRO DIRECTO POR EL COMITÉ (RF08.1): queda aprobado ------------
-router.post('/add', requireRole(GRUPOS.GESTION), multer.single('documento'), h(async (req, res) => {
+router.post('/add', requireRole(GRUPOS.GESTION), multer.campos(['documento', 'documentacion']), h(async (req, res) => {
   const p = req.body || {};
   try {
     if (!p.ci || !p.id_club_solicitante || !p.id_club_solicitado) throw error(400, 'Faltan datos del pase (jugador y clubs)');
     if (String(p.id_club_solicitante) === String(p.id_club_solicitado)) {
       throw error(400, 'El club solicitante y el club de origen no pueden ser el mismo');
     }
-    if (!req.file) throw error(400, 'Debe adjuntar la hoja de pase firmada (RF08)');
+    const extra = (await hayDuracion()) ? { ...datosDuracion(p), documentacion: archivo(req, 'documentacion') } : {};
+    if (!archivo(req, 'documento')) throw error(400, 'Debe adjuntar la hoja de pase firmada (RF08)');
     await connection.transaccion(async (tx) => {
       const jug = await tx.query('SELECT clubId FROM jugador WHERE ci=? FOR UPDATE', [p.ci]);
       if (!jug.length) throw error(404, 'Jugador CI no encontrado');
@@ -190,41 +247,54 @@ router.post('/add', requireRole(GRUPOS.GESTION), multer.single('documento'), h(a
         id_club_solicitado: p.id_club_solicitado,
         ci: p.ci,
         fecha: p.fecha ? new Date(p.fecha) : new Date(),
-        documento: req.file.filename,
+        documento: archivo(req, 'documento'),
         estado: 'aprobado',
         solicitado_por: req.usuario.id,
         revisado_por: req.usuario.id,
         fecha_revision: new Date(),
+        ...extra,
       }]);
       await tx.query('UPDATE jugador SET clubId=? WHERE ci=?', [p.id_club_solicitante, p.ci]);
     });
   } catch (e) {
-    if (req.file) await storage.eliminarSeguro(req.file.filename);
+    await borrarSubidos(req);
     throw e;
   }
   res.status(200).json({ message: 'Pase Jugador agregado y Club ID actualizado con éxito' });
 }));
 
 //------------ MODIFICAR PASE (RF08.2) — comité técnico ------------
-router.patch('/update', requireRole(GRUPOS.GESTION), multer.single('documento'), h(async (req, res) => {
+router.patch('/update', requireRole(GRUPOS.GESTION), multer.campos(['documento', 'documentacion']), h(async (req, res) => {
   const p = req.body || {};
-  const actual = await db('SELECT documento FROM pase_jugador WHERE id_pase=?', [p.id_pase]);
-  if (!actual.length) {
-    if (req.file) await storage.eliminarSeguro(req.file.filename);
-    return res.status(404).json({ message: 'Id Pase no encontrado' });
+  try {
+    const conDuracion = await hayDuracion();
+    const cols = conDuracion ? 'documento, documentacion' : 'documento';
+    const actual = await db(`SELECT ${cols} FROM pase_jugador WHERE id_pase=?`, [p.id_pase]);
+    if (!actual.length) throw error(404, 'Id Pase no encontrado');
+    const documento = archivo(req, 'documento') || actual[0].documento;
+    const campos = ['id_club_solicitante=?', 'id_club_solicitado=?', 'ci=?', 'fecha=?', 'documento=?'];
+    const valores = [p.id_club_solicitante, p.id_club_solicitado, p.ci, p.fecha ? new Date(p.fecha) : new Date(), documento];
+    let documentacion = null;
+    if (conDuracion) {
+      const d = datosDuracion(p);
+      documentacion = archivo(req, 'documentacion') || actual[0].documentacion;
+      campos.push('duracion=?', 'motivo=?', 'documentacion=?');
+      valores.push(d.duracion, d.motivo, documentacion);
+    }
+    await db(`UPDATE pase_jugador SET ${campos.join(', ')} WHERE id_pase=?`, [...valores, p.id_pase]);
+    await reemplazarArchivo(actual[0].documento, documento);
+    if (conDuracion) await reemplazarArchivo(actual[0].documentacion, documentacion);
+    res.status(200).json({ message: 'Pase jugador Actualizado con exito' });
+  } catch (e) {
+    await borrarSubidos(req);
+    throw e;
   }
-  const documento = req.file ? req.file.filename : actual[0].documento;
-  await db(
-    'UPDATE pase_jugador SET id_club_solicitante=?, id_club_solicitado=?, ci=?, fecha=?, documento=? WHERE id_pase=?',
-    [p.id_club_solicitante, p.id_club_solicitado, p.ci, p.fecha ? new Date(p.fecha) : new Date(), documento, p.id_pase]
-  );
-  if (req.file) await reemplazarArchivo(actual[0].documento, documento);
-  res.status(200).json({ message: 'Pase jugador Actualizado con exito' });
 }));
 
 //------------ ELIMINAR PASE (RF08.3) — comité técnico ------------
 router.delete('/delete/:id_pase', requireRole(GRUPOS.GESTION), h(async (req, res) => {
-  const r = await eliminarConArchivos('pase_jugador', 'id_pase', req.params.id_pase, ['documento']);
+  const columnas = (await hayDuracion()) ? ['documento', 'documentacion'] : ['documento'];
+  const r = await eliminarConArchivos('pase_jugador', 'id_pase', req.params.id_pase, columnas);
   if (r.affectedRows == 0) return res.status(404).json({ message: 'Id Pase no encontrado' });
   res.status(200).json({ message: 'Pase jugador eliminado con éxito' });
 }));
