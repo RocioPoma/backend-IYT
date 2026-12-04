@@ -21,8 +21,8 @@ const ABIERTOS = ['solicitado', 'aceptado_origen', 'aprobado_tecnico'];
 // El club que lo pidió puede anularlo mientras el comité técnico no lo apruebe
 const ANULABLES = ['solicitado', 'aceptado_origen'];
 
-// ---- Duración: definitivo o de 1 a 10 gestiones (migración 007) ----
-const DURACIONES = ['definitivo', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'];
+// ---- Duración: indefinido (se guarda como 'definitivo') o de 1 a 3 gestiones (migración 007) ----
+const DURACIONES = ['definitivo', '1', '2', '3'];
 const hayDuracion = () => tieneColumna('pase_jugador', 'duracion');
 // Visto bueno final del comité disciplinario (migración 008)
 const hayDisciplinario = () => tieneColumna('pase_jugador', 'revisado_tecnico_por');
@@ -45,10 +45,10 @@ function datosDuracion(p) {
   const duracion = String(p.duracion || '').trim().toLowerCase();
   const motivo = String(p.motivo || '').trim();
   if (!DURACIONES.includes(duracion)) {
-    throw error(400, 'Seleccione la duración del pase (definitivo o de 1 a 10 gestiones)');
+    throw error(400, 'Seleccione la duración del pase (indefinido o de 1 a 3 gestiones)');
   }
   if (duracion === 'definitivo' && motivo.length < 5) {
-    throw error(400, 'Escriba el motivo del pase definitivo');
+    throw error(400, 'Escriba el motivo del pase indefinido');
   }
   return { duracion, motivo: motivo ? motivo.slice(0, 500) : null };
 }
@@ -56,7 +56,7 @@ function datosDuracion(p) {
 /** Texto de la duración y última gestión que cubre el pase (los definitivos no vencen). */
 function conVencimiento(f) {
   if (!f.duracion) return f;
-  if (f.duracion === 'definitivo') return { ...f, duracion_texto: 'Pase definitivo', hasta_gestion: null };
+  if (f.duracion === 'definitivo') return { ...f, duracion_texto: 'Indefinido', hasta_gestion: null };
   const n = Number(f.duracion);
   // Antes de aprobarse se estima con el año de la solicitud
   const anio = /(\d{4})$/.exec(f.fecha2 || '');
