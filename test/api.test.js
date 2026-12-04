@@ -719,3 +719,13 @@ test('clubs y delegados: directorio con celular y logo solo del propio club', as
   await request(app).patch('/club/mi-logo').set('Authorization', `Bearer ${await tokenDe('comite@iyt.bo')}`)
     .attach('logo', png, { filename: 'logo.png', contentType: 'image/png' }).expect(403);
 });
+
+test('comité disciplinario: no aprueba inscripciones de equipos ni registra auspiciadores', async () => {
+  const disc = await tokenDe('disc@iyt.bo');
+  const [cat] = await db('SELECT id FROM contempla ORDER BY id LIMIT 1');
+  await request(app).patch('/equipo/revisar').set('Authorization', `Bearer ${disc}`)
+    .send({ id_club: ids.clubs[0], id_contempla: cat.id, estado: 'aprobado' }).expect(403);
+  await request(app).post('/auspiciador/add').set('Authorization', `Bearer ${disc}`).send({ nombre: 'X' }).expect(403);
+  // pero sí puede verlos
+  assert.equal((await request(app).get('/auspiciador/get').set('Authorization', `Bearer ${disc}`)).status, 200);
+});
