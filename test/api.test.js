@@ -8,7 +8,7 @@ const request = require('supertest');
 process.env.NODE_ENV = 'test';
 const app = require('../index');
 const connection = require('../connection');
-const { generarRoundRobin } = require('../routes/partido');
+const { generarRoundRobin, ordenarPartidosCorridos } = require('../routes/partido');
 
 const db = connection.consulta;
 let tokenAdmin;
@@ -66,6 +66,25 @@ test('round robin: cada equipo juega una vez contra cada rival', () => {
       assert.equal(new Set(enRonda).size, enRonda.length, 'nadie juega dos veces en la misma fecha');
     }
   }
+});
+
+test('partidos corridos: el último de una fecha y el primero de la siguiente no comparten equipo', () => {
+  const comparte = (p, q) => p.some((x) => q.includes(x));
+  for (let n = 5; n <= 16; n++) {
+    const original = generarRoundRobin(Array.from({ length: n }, (_, i) => i + 1));
+    const { rondas, sinChoque } = ordenarPartidosCorridos(original);
+    assert.ok(sinChoque, `n=${n}`);
+    // sigue siendo todos contra todos y nadie juega dos veces en la misma fecha
+    assert.equal(new Set(rondas.flat().map(([a, b]) => [a, b].sort().join('-'))).size, (n * (n - 1)) / 2);
+    for (const r of rondas) assert.equal(new Set(r.flat()).size, r.flat().length);
+    for (let i = 1; i < rondas.length; i++) {
+      const ultimo = rondas[i - 1][rondas[i - 1].length - 1];
+      assert.ok(!comparte(ultimo, rondas[i][0]), `n=${n}, entre la fecha ${i} y la ${i + 1}`);
+    }
+  }
+  // con 3 o 4 equipos es imposible y se avisa
+  assert.equal(ordenarPartidosCorridos(generarRoundRobin([1, 2, 3])).sinChoque, false);
+  assert.equal(ordenarPartidosCorridos(generarRoundRobin([1, 2, 3, 4])).sinChoque, false);
 });
 
 test('login con contraseña antigua sin cifrar funciona y la cifra', async () => {

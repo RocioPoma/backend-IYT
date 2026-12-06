@@ -55,6 +55,49 @@ function generarRoundRobin(equipos) {
   return rondas;
 }
 
+/**
+ * Los partidos se juegan seguidos (uno tras otro): el último partido de una fecha y el primero
+ * de la fecha siguiente no deben tener un equipo en común. Se busca el orden de los partidos
+ * dentro de cada fecha (y, si hiciera falta, el orden de las fechas) que lo cumpla.
+ * Con 3 o 4 equipos es imposible: cualquier partido comparte un equipo con los de otra fecha.
+ * @returns {{ rondas: Array, sinChoque: boolean }}
+ */
+function ordenarPartidosCorridos(rondas) {
+  const comparte = (p, q) => p && q && (p[0] === q[0] || p[0] === q[1] || p[1] === q[0] || p[1] === q[1]);
+  const total = rondas.length;
+  const usado = new Array(total).fill(false);
+  const secuencia = [];
+  let pasos = 0;
+  // Búsqueda en profundidad: prueba primero el orden original de las fechas
+  const buscar = (ultimoAnterior) => {
+    if (++pasos > 200000) return false;
+    if (secuencia.length === total) return true;
+    for (let r = 0; r < total; r++) {
+      if (usado[r]) continue;
+      const ps = rondas[r];
+      for (let a = 0; a < ps.length; a++) {
+        if (comparte(ultimoAnterior, ps[a])) continue;
+        const ultimos = ps.length === 1 ? [a] : ps.map((_, i) => i).filter((i) => i !== a);
+        for (const b of ultimos) {
+          usado[r] = true;
+          secuencia.push({ r, a, b });
+          if (buscar(ps[b])) return true;
+          secuencia.pop();
+          usado[r] = false;
+        }
+      }
+    }
+    return false;
+  };
+  if (!buscar(null)) return { rondas, sinChoque: false };
+  const ordenadas = secuencia.map(({ r, a, b }) => {
+    const ps = rondas[r];
+    const medio = ps.filter((_, i) => i !== a && i !== b);
+    return a === b ? [ps[a]] : [ps[a], ...medio, ps[b]];
+  });
+  return { rondas: ordenadas, sinChoque: true };
+}
+
 //------------ GENERAR FIXTURE (RF05.9.2.8.2.1) ------------
 router.post('/add_fixture', h(async (req, res) => {
   const { id_contempla, id_serie, fecha_inicio, hora } = req.body || {};
@@ -90,7 +133,8 @@ router.post('/add_fixture', h(async (req, res) => {
     return res.status(400).json({ message: 'Ya existe un fixture para esta categoría/serie. Elimínelo antes de generar otro.' });
   }
 
-  const rondas = generarRoundRobin(equipos.map((e) => e.id_club));
+  const orden = ordenarPartidosCorridos(generarRoundRobin(equipos.map((e) => e.id_club)));
+  const rondas = orden.rondas;
   await connection.transaccion(async (tx) => {
     for (let r = 0; r < rondas.length; r++) {
       for (const [local, visita] of rondas[r]) {
@@ -112,7 +156,9 @@ router.post('/add_fixture', h(async (req, res) => {
     }
   });
   const total = rondas.reduce((s, r) => s + r.length, 0);
-  res.status(200).json({ message: `Fixture generado con exito: ${rondas.length} fechas, ${total} partidos` });
+  const aviso = orden.sinChoque ? ''
+    : '. Atención: con 3 o 4 equipos no es posible evitar que un equipo juegue el último partido de una fecha y el primero de la siguiente';
+  res.status(200).json({ message: `Fixture generado con exito: ${rondas.length} fechas, ${total} partidos${aviso}`, sin_choque: orden.sinChoque });
 }));
 
 const SELECT_PARTIDO = `
@@ -304,4 +350,5 @@ router.get('/ranking/:id_contempla', h(async (req, res) => {
 
 module.exports = router;
 module.exports.generarRoundRobin = generarRoundRobin;
+module.exports.ordenarPartidosCorridos = ordenarPartidosCorridos;
 module.exports.reglaPuntos = reglaPuntos;
