@@ -1,4 +1,5 @@
 // Reglas del delegado: solo su club y solo la gestión que tiene asignada.
+const { tieneColumna } = require('./esquema');
 const connection = require('../connection');
 const { ROLES } = require('./checkRole');
 
@@ -16,8 +17,9 @@ function soloSuClub(obtenerClub) {
 
 /** Datos del campeonato de una categoría (contempla). */
 async function campeonatoDeCategoria(idContempla) {
+  const conEstado = await tieneColumna('campeonato', 'estado');
   const f = await connection.consulta(
-    `SELECT c.id, c.gestion, c.status, con.estado AS estado_categoria, con.num_max_jugadores
+    `SELECT c.id, c.gestion, c.status, ${conEstado ? 'c.estado AS estado_campeonato,' : ''} con.estado AS estado_categoria, con.num_max_jugadores
      FROM contempla con JOIN campeonato c ON c.id = con.id_campeonato WHERE con.id = ?`,
     [idContempla]
   );
@@ -51,7 +53,7 @@ async function validarEquipoEditable(usuario, idClub, idContempla) {
   if (!estado) return 'El equipo no está inscrito en esta categoría';
   if (!['borrador', 'observado'].includes(estado)) {
     return estado === 'solicitado'
-      ? 'La inscripción ya fue enviada al comité técnico; no se puede modificar mientras se revisa'
+      ? 'La inscripción ya fue enviada al comité técnico. Para agregar o quitar jugadores, primero cancele la solicitud de inscripción'
       : 'La inscripción ya fue aprobada; para cambios comuníquese con el comité técnico';
   }
   return null;

@@ -201,6 +201,25 @@ test('jugadores del equipo: solo de su club y sin duplicar en la categoría', as
   // solicitado: el delegado ya no puede cambiar jugadores
   const bloqueado = await request(app).delete(`/equipojugador/delete/${ids.clubs[0]}/${ids.contempla}/111`).set('Authorization', `Bearer ${tokenDelegado}`);
   assert.equal(bloqueado.status, 400);
+  // cancela la solicitud (campeonato en inscripciones): vuelve a borrador y puede quitar/agregar jugadores
+  await request(app).post('/equipo/cancelar').set('Authorization', `Bearer ${tokenAdmin}`)
+    .send({ id_club: ids.clubs[0], id_contempla: ids.contempla }).expect(403); // solo el delegado
+  await request(app).post('/equipo/cancelar').set('Authorization', `Bearer ${tokenDelegado}`)
+    .send({ id_club: ids.clubs[0], id_contempla: ids.contempla }).expect(200);
+  assert.equal((await db('SELECT estado FROM equipo WHERE id_club=?', [ids.clubs[0]]))[0].estado, 'borrador');
+  await request(app).delete(`/equipojugador/delete/${ids.clubs[0]}/${ids.contempla}/111`).set('Authorization', `Bearer ${tokenDelegado}`).expect(200);
+  await request(app).post('/equipojugador/add').set('Authorization', `Bearer ${tokenDelegado}`)
+    .send({ id_club: ids.clubs[0], id_contempla: ids.contempla, ci: '111' }).expect(200);
+  // ya en borrador no hay nada que cancelar
+  await request(app).post('/equipo/cancelar').set('Authorization', `Bearer ${tokenDelegado}`)
+    .send({ id_club: ids.clubs[0], id_contempla: ids.contempla }).expect(400);
+  await request(app).post('/equipo/solicitar').set('Authorization', `Bearer ${tokenDelegado}`)
+    .send({ id_club: ids.clubs[0], id_contempla: ids.contempla }).expect(200);
+  // con el campeonato en desarrollo ya no se puede cancelar
+  await db("UPDATE campeonato SET estado='desarrollo' WHERE id=?", [ids.campeonato]);
+  await request(app).post('/equipo/cancelar').set('Authorization', `Bearer ${tokenDelegado}`)
+    .send({ id_club: ids.clubs[0], id_contempla: ids.contempla }).expect(400);
+  await db("UPDATE campeonato SET estado='inscripciones' WHERE id=?", [ids.campeonato]);
   // el delegado no puede aprobarse a sí mismo
   await request(app).patch('/equipo/revisar').set('Authorization', `Bearer ${tokenDelegado}`)
     .send({ id_club: ids.clubs[0], id_contempla: ids.contempla, estado: 'aprobado' }).expect(403);

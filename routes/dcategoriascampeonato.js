@@ -1,6 +1,7 @@
 const express = require("express");
 const connection = require('../connection');
 const { errorBD } = require('../libs/errores');
+const { tieneColumna } = require('../services/esquema');
 const router = express.Router();
 
 //CONTEMPLA CAMPEONATO, DISCIPLINA Y CATEGORIA
@@ -35,9 +36,13 @@ router.get('/get/:id_campeonato',  (req, res, next) => {
 })
 
 //-------------------------------- LISTAR DATOS  DE UNA CATEGORIA ESPECIFICA-----------------------------------------------------
-router.get('/getById/:id', (req, res, next) => {
+router.get('/getById/:id', async (req, res, next) => {
     const { id } = req.params;
-    connection.query('select con.id, con.edad_min,con.edad_max,con.genero,con.estado,con.id_disciplina,con.id_categoria,con.num_max_jugadores,con.sistema_de_juego,con.requisito,con.edad_obligatoria,camp.nombre_campeonato,camp.gestion, camp.numero_romano, camp.comunidad_anfitriona, ca.nombre as club_anfitrion, ca.logo as logo_club_anfitrion, d.nombre as nombre_disciplina, cat.nombre as nombre_categoria '
+    let conEstado = false;
+    try { conEstado = await tieneColumna('campeonato', 'estado'); } catch (e) { return next(e); }
+    connection.query('select con.id, con.edad_min,con.edad_max,con.genero,con.estado,con.id_disciplina,con.id_categoria,con.num_max_jugadores,con.sistema_de_juego,con.requisito,con.edad_obligatoria,camp.nombre_campeonato,camp.gestion, camp.numero_romano, camp.comunidad_anfitriona, '
+        + (conEstado ? 'camp.estado as estado_campeonato, ' : '')
+        + 'ca.nombre as club_anfitrion, ca.logo as logo_club_anfitrion, d.nombre as nombre_disciplina, cat.nombre as nombre_categoria '
         + 'from contempla con JOIN campeonato camp ON con.id_campeonato=camp.id JOIN disciplina d ON con.id_disciplina=d.id JOIN categoria cat ON con.id_categoria=cat.id LEFT JOIN club ca ON ca.id = camp.id_club_anfitrion '
         + 'where con.id=?', [id], (err, results) => {
             if (!err) {

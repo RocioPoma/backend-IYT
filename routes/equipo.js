@@ -98,6 +98,25 @@ router.post('/solicitar', soloSuClub((req) => req.body && req.body.id_club), h(a
   res.status(200).json({ message: 'Inscripción solicitada. El comité técnico la revisará.' });
 }));
 
+//------------ CANCELAR SOLICITUD DE INSCRIPCIÓN (delegado) ------------
+// Mientras el comité no la revise y el campeonato siga en etapa de inscripciones, el delegado puede
+// cancelar la solicitud: el equipo vuelve a borrador para agregar o quitar jugadores y enviarla otra vez.
+router.post('/cancelar', soloSuClub((req) => req.body && req.body.id_club), h(async (req, res) => {
+  const { id_club, id_contempla } = req.body || {};
+  if (!esDelegado(req)) return res.status(403).json({ message: 'Solo el delegado del club puede cancelar la solicitud de inscripción' });
+  const f = await db('SELECT estado FROM equipo WHERE id_club=? AND id_contempla=?', [id_club, id_contempla]);
+  if (!f.length) return res.status(404).json({ message: 'El equipo no está registrado en esta categoría' });
+  if (f[0].estado !== 'solicitado') {
+    return res.status(400).json({ message: 'Solo se puede cancelar una inscripción enviada que aún no fue revisada por el comité técnico' });
+  }
+  const camp = await campeonatoDeCategoria(id_contempla);
+  if (camp && camp.estado_campeonato && camp.estado_campeonato !== 'inscripciones') {
+    return res.status(400).json({ message: 'El campeonato ya no está en etapa de inscripciones; no se puede cancelar la solicitud' });
+  }
+  await db("UPDATE equipo SET estado='borrador', fecha_solicitud=NULL WHERE id_club=? AND id_contempla=?", [id_club, id_contempla]);
+  res.status(200).json({ message: 'Solicitud de inscripción cancelada. Ya puede agregar o quitar jugadores y volver a enviarla.' });
+}));
+
 //------------ REVISAR INSCRIPCIÓN (comité técnico): aprobado, observado o rechazado ------------
 async function revisar(req, res) {
   const { id_club, id_contempla, estado, observacion } = req.body || {};
