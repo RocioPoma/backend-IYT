@@ -617,7 +617,7 @@ test('campeonato con comunidad y club anfitrión y número romano (para los carn
   assert.ok('numero_romano' in d && 'logo_club_anfitrion' in d);
 });
 
-test('el comité técnico puede corregir una solicitud pendiente antes de aceptarla', async () => {
+test('delegado y comité pueden corregir una solicitud enviada antes de que el comité la revise', async () => {
   const D = (r) => r.set('Authorization', `Bearer ${tokenDelegadoActual()}`);
   const A = (r) => r.set('Authorization', `Bearer ${tokenAdmin}`);
   const alta = await D(request(app).post('/solicitudjugador/alta')).field({
@@ -625,10 +625,19 @@ test('el comité técnico puede corregir una solicitud pendiente antes de acepta
   }).expect(200);
   const id = alta.body.id;
   await D(request(app).patch(`/solicitudjugador/solicitar/${id}`)).expect(200);
-  // el delegado ya no puede editarla (está pendiente); el comité sí
-  await D(request(app).patch(`/solicitudjugador/update/${id}`)).field({ nombre: 'Otro' }).expect(400);
+  // ya enviada (pendiente): el delegado todavía puede corregirla y se registra la fecha de actualización
+  await D(request(app).patch(`/solicitudjugador/update/${id}`)).field({ nombre: 'Juann' })
+    .attach('documento', Buffer.from('%PDF-1.4\n%doc\n'), { filename: 'docs.pdf', contentType: 'application/pdf' }).expect(200);
+  const [act] = await db('SELECT estado, nombre, documento, fecha_actualizacion FROM jugador_solicitud WHERE id=?', [id]);
+  assert.deepEqual([act.estado, act.nombre], ['pendiente', 'JUANN']);
+  assert.ok(act.documento && act.fecha_actualizacion);
+  const lista = (await D(request(app).get('/solicitudjugador/get'))).body.find((x) => x.id === id);
+  assert.ok(lista.fecha_solicitud_f && lista.fecha_actualizacion_f);
+  // el comité también puede corregirla
   await A(request(app).patch(`/solicitudjugador/update/${id}`)).field({ nombre: 'Juan' }).expect(200);
   await A(request(app).patch(`/solicitudjugador/revisar/${id}`)).send({ decision: 'aceptar' }).expect(200);
+  // aprobada por el comité técnico: el delegado ya no puede modificarla
+  await D(request(app).patch(`/solicitudjugador/update/${id}`)).field({ nombre: 'Otro' }).expect(400);
   // el administrador también puede dar el visto bueno final
   await A(request(app).patch(`/solicitudjugador/revisar-final/${id}`)).send({ decision: 'aceptar' }).expect(200);
   const [j] = await db("SELECT nombre FROM jugador WHERE ci='8880001'");

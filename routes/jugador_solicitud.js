@@ -21,6 +21,10 @@ const ANULABLES = ['borrador', 'pendiente', 'observado'];
 // Visto bueno final del comité disciplinario (migración 008)
 const hayDisciplinario = () => tieneColumna('jugador_solicitud', 'revisado_tecnico_por');
 const EDITABLES = ['borrador', 'observado'];
+// Ya enviada pero aún sin revisar por el comité técnico: el delegado todavía puede corregir datos y archivos
+const CORREGIBLES_DELEGADO = ['borrador', 'observado', 'pendiente'];
+// Fecha de la última modificación (migración 009)
+const hayFechaActualizacion = () => tieneColumna('jugador_solicitud', 'fecha_actualizacion');
 const CAMPOS = ['nombre', 'ap_paterno', 'ap_materno', 'fecha_nacimiento', 'sexo', 'decendencia'];
 
 const esDelegado = (req) => req.usuario.role === ROLES.DELEGADO;
@@ -69,10 +73,11 @@ async function haySolicitudAbierta(ci, excluirId = 0) {
   return f.length > 0;
 }
 
-const SELECT = `
+const SELECT_BASE = `
   SELECT s.*, DATE_FORMAT(s.fecha_nacimiento, '%Y-%m-%d') AS fecha_nacimiento,
          DATE_FORMAT(s.fecha_solicitud, '%d-%m-%Y %H:%i') AS fecha_solicitud_f,
          DATE_FORMAT(s.fecha_revision, '%d-%m-%Y %H:%i') AS fecha_revision_f,
+         /*ACTUALIZACION*/
          c.nombre AS club, c.comunidad AS comunidad_club, us.name AS solicitado_por_nombre, ur.name AS revisado_por_nombre,
          j.nombre AS actual_nombre, j.ap_paterno AS actual_ap_paterno, j.ap_materno AS actual_ap_materno,
          DATE_FORMAT(j.fecha_nacimiento, '%Y-%m-%d') AS actual_fecha_nacimiento, j.sexo AS actual_sexo,
@@ -82,6 +87,13 @@ const SELECT = `
   LEFT JOIN user us ON us.id = s.solicitado_por
   LEFT JOIN user ur ON ur.id = s.revisado_por
   LEFT JOIN jugador j ON j.ci = s.ci`;
+/** Consulta base; agrega la fecha de última actualización si la base ya la tiene. */
+async function consultaBase() {
+  return SELECT_BASE.replace('/*ACTUALIZACION*/', (await hayFechaActualizacion())
+    ? "DATE_FORMAT(s.fecha_actualizacion, '%d-%m-%Y %H:%i') AS fecha_actualizacion_f,"
+    : '');
+}
+
 
 //------------ LISTAR SOLICITUDES ------------
 // Delegado: las de su club. Comité/administrador: todas (filtro ?estado=pendiente, ?tipo=alta).
@@ -93,7 +105,7 @@ router.get('/get', h(async (req, res) => {
   else if (!esDelegado(req)) { cond.push("s.estado <> 'borrador'"); }
   if (req.query.tipo) { cond.push('s.tipo=?'); params.push(req.query.tipo); }
   const filas = await db(
-    `${SELECT} ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''}
+    `${await consultaBase()} ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''}
      ORDER BY FIELD(s.estado,'pendiente','aprobado_tecnico','observado','borrador','aprobado','anulado'), s.fecha_solicitud DESC, s.id DESC`,
     params
   );
@@ -101,7 +113,7 @@ router.get('/get', h(async (req, res) => {
 }));
 
 router.get('/getById/:id', h(async (req, res) => {
-  const f = await db(`${SELECT} WHERE s.id=?`, [req.params.id]);
+  const f = await db(`${await consultaBase()} WHERE s.id=?`, [req.params.id]);
   if (!f.length) return res.status(404).json({ message: 'Solicitud no encontrada' });
   verificarPropietario(req, f[0]);
   res.status(200).json(f[0]);
@@ -182,8 +194,12 @@ router.patch('/update/:id', multer.campos(['foto', 'documento']), h(async (req, 
     verificarPropietario(req, sol);
     // El delegado corrige borradores u observadas; el comité técnico también puede corregir
     // una solicitud pendiente mientras la revisa (antes de aceptarla)
+    // El delegado también puede corregir una solicitud ya enviada mientras el comité técnico no la revise
     const puedeComite = GRUPOS.GESTION.includes(req.usuario.role) && sol.estado === 'pendiente';
-    if (!EDITABLES.includes(sol.estado) && !puedeComite) throw error(400, 'Solo se pueden modificar solicitudes en borrador u observadas');
+    const puedeDelegado = esDelegado(req) && CORREGIBLES_DELEGADO.includes(sol.estado);
+    if (!EDITABLES.includes(sol.estado) && !puedeComite && !puedeDelegado) {
+      throw error(400, 'Solo se pueden modificar solicitudes que aún no fueron revisadas por el comité técnico');
+    }
 
     const nuevo = Object.fromEntries(CAMPOS.map((c) => [c, d[c] !== undefined && d[c] !== '' ? d[c] : sol[c]]));
     nuevo.fecha_nacimiento = fecha(nuevo.fecha_nacimiento);
@@ -198,7 +214,9 @@ router.patch('/update/:id', multer.campos(['foto', 'documento']), h(async (req, 
 
     const foto = archivo(req, 'foto') || sol.foto;
     const documento = archivo(req, 'documento') || sol.documento;
-    await db('UPDATE jugador_solicitud SET ? WHERE id=?', [{ ...nuevo, ci, foto, documento }, sol.id]);
+    const cambios = { ...nuevo, ci, foto, documento };
+    if (await hayFechaActualizacion()) cambios.fecha_actualizacion = new Date();
+    await db('UPDATE jugador_solicitud SET ? WHERE id=?', [cambios, sol.id]);
     if (archivo(req, 'foto') && sol.foto) await storage.eliminarSeguro(sol.foto);
     if (archivo(req, 'documento') && sol.documento) await storage.eliminarSeguro(sol.documento);
     res.status(200).json({ message: 'Solicitud actualizada' });
