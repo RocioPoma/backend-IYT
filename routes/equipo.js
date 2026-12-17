@@ -22,6 +22,12 @@ router.get('/get_all', h(async (req, res) => {
   res.status(200).json(await db(`${SELECT} ORDER BY b.nombre`));
 }));
 
+//------------ EQUIPOS DE MI CLUB (delegado): en qué categorías está inscrito ------------
+router.get('/mios', h(async (req, res) => {
+  if (!req.usuario || !req.usuario.id_club) return res.status(200).json([]);
+  res.status(200).json(await db(`${SELECT} WHERE e.id_club=? ORDER BY e.id_contempla`, [req.usuario.id_club]));
+}));
+
 //------------ LISTAR EQUIPOS DE UNA CATEGORÍA (RF05.9.2.8.1.1) ------------
 // Público: solo aprobados. Delegado: aprobados + el suyo en cualquier estado. Comité/admin: todos.
 router.get('/get/:id_contempla', h(async (req, res) => {
