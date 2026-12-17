@@ -571,11 +571,9 @@ test('club con logo y foto de jugador desde la lista', async () => {
   const r = await A(request(app).patch('/jugador/foto/111')).attach('foto', png, { filename: 'cara.png', contentType: 'image/png' }).expect(200);
   const [j] = await db("SELECT foto FROM jugador WHERE ci='111'");
   assert.equal(j.foto, r.body.foto);
-  // no acepta PDF como foto, ni jugador inexistente, ni delegado (lo hace por solicitud)
+  // no acepta PDF como foto ni jugador inexistente (la foto del delegado se prueba aparte)
   await A(request(app).patch('/jugador/foto/111')).attach('foto', Buffer.from('%PDF-1.4'), { filename: 'x.pdf', contentType: 'application/pdf' }).expect(400);
   await A(request(app).patch('/jugador/foto/no-existe')).attach('foto', png, { filename: 'a.png', contentType: 'image/png' }).expect(404);
-  await request(app).patch('/jugador/foto/111').set('Authorization', `Bearer ${tokenDelegadoActual()}`)
-    .attach('foto', png, { filename: 'a.png', contentType: 'image/png' }).expect(403);
 });
 
 test('generar fixture con fecha de inicio y hora opcionales', async () => {
@@ -775,4 +773,16 @@ test('comité disciplinario: no aprueba inscripciones de equipos ni registra aus
   await request(app).post('/auspiciador/add').set('Authorization', `Bearer ${disc}`).send({ nombre: 'X' }).expect(403);
   // pero sí puede verlos
   assert.equal((await request(app).get('/auspiciador/get').set('Authorization', `Bearer ${disc}`)).status, 200);
+});
+
+test('delegado: cambia la foto de un jugador de su club sin aprobación; no la de otro club', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201ad4e8d2a0000000049454e44ae426082', 'hex');
+  const [propio] = await db('SELECT ci FROM jugador WHERE clubId=? LIMIT 1', [ids.clubs[0]]);
+  const r = await request(app).patch(`/jugador/foto/${propio.ci}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`)
+    .attach('foto', png, { filename: 'f.png', contentType: 'image/png' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await db('SELECT foto FROM jugador WHERE ci=?', [propio.ci]))[0].foto, r.body.foto);
+  await db("INSERT INTO jugador (ci,nombre,ap_paterno,fecha_nacimiento,sexo,clubId,status) VALUES ('9990001','OTRO','CLUB','2000-01-01','Masculino',?,'true')", [ids.clubs[2]]);
+  await request(app).patch('/jugador/foto/9990001').set('Authorization', `Bearer ${tokenDelegadoActual()}`)
+    .attach('foto', png, { filename: 'f.png', contentType: 'image/png' }).expect(403);
 });

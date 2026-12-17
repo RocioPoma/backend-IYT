@@ -210,10 +210,15 @@ router.patch('/foto/:ci', multer.single('foto'), async (req, res, next) => {
             await storage.eliminarSeguro(req.file.filename);
             return res.status(400).json({ message: 'La foto debe ser una imagen (JPG, PNG o WEBP)' });
         }
-        const actual = await connection.consulta('SELECT foto FROM jugador WHERE ci=?', [req.params.ci]);
+        const actual = await connection.consulta('SELECT foto, clubId FROM jugador WHERE ci=?', [req.params.ci]);
         if (!actual.length) {
             await storage.eliminarSeguro(req.file.filename);
             return res.status(404).json({ message: 'Jugador CI no encontrado' });
+        }
+        // El delegado solo puede cambiar la foto de los jugadores de su club
+        if (req.usuario.role === 'delegado' && String(actual[0].clubId) !== String(req.usuario.id_club)) {
+            await storage.eliminarSeguro(req.file.filename);
+            return res.status(403).json({ message: 'Solo puede cambiar la foto de los jugadores de su club' });
         }
         await connection.consulta('UPDATE jugador SET foto=? WHERE ci=?', [req.file.filename, req.params.ci]);
         await reemplazarArchivo(actual[0].foto, req.file.filename);

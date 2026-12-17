@@ -61,7 +61,12 @@ const modulos = [
     // Directorio con celulares (solo con sesión) y logo del propio club (delegado)
     reglas: { 'GET /directorio': 'auth', 'PATCH /mi-logo': [ROLES.DELEGADO] },
   }],
-  ['/jugador', 'jugador', { lectura: 'auth', escritura: GRUPOS.GESTION }],
+  ['/jugador', 'jugador', {
+    lectura: 'auth',
+    escritura: GRUPOS.GESTION,
+    // El delegado cambia directamente la foto de los jugadores de su club (sin aprobación)
+    reglas: { 'PATCH /foto': [...GRUPOS.GESTION, ROLES.DELEGADO] },
+  }],
   ['/campeonato', 'campeonato', { lectura: 'public', escritura: GRUPOS.GESTION }],
   ['/dcampeonato', 'detallecampeonato', { lectura: 'public', escritura: null }],
   ['/dcategoriacampeonato', 'dcategoriascampeonato', { lectura: 'public', escritura: GRUPOS.GESTION }],
