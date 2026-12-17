@@ -468,13 +468,19 @@ test('delegado: actualización de jugador (no cambia CI ni club) y solo se aplic
   assert.equal(j.clubId, ids.clubs[0]);
 });
 
-test('pase en 3 pasos: destino solicita, origen acepta, comité aprueba', async () => {
+test('pase en 3 pasos: destino solicita con hoja de pase, comité técnico aprueba, disciplinario da el visto bueno', async () => {
   const t2 = (await request(app).post('/user/login').send({ email: 'dele2@iyt.bo', password: 'clave123' })).body.token; // club 2 (destino)
   const comite = (await request(app).post('/user/login').send({ email: 'comite@iyt.bo', password: 'clave123' })).body.token;
   const busca = await request(app).get('/pase/buscarJugador/7770001').set('Authorization', `Bearer ${t2}`);
   assert.equal(busca.status, 200);
   assert.equal(busca.body.fecha_nacimiento, undefined);
 
+  const hoja = Buffer.from('%PDF-1.4\n%hoja\n');
+  const H = (r) => r.attach('documento', hoja, { filename: 'hoja.pdf', contentType: 'application/pdf' });
+  // la hoja de pase es obligatoria
+  const sinHoja = await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').field('duracion', '1');
+  assert.equal(sinHoja.status, 400);
+  assert.match(sinHoja.body.message, /hoja de pase/);
   // la duración es obligatoria y el pase definitivo exige motivo
   const sinDuracion = await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001');
   assert.equal(sinDuracion.status, 400);
@@ -482,20 +488,17 @@ test('pase en 3 pasos: destino solicita, origen acepta, comité aprueba', async 
   const sinMotivo = await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').field('duracion', 'definitivo');
   assert.equal(sinMotivo.status, 400);
   assert.match(sinMotivo.body.message, /motivo/);
-  await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001')
-    .field('duracion', 'definitivo').field('motivo', 'Cambio de residencia a la comunidad').expect(200);
-  await request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').field('duracion', '1').expect(400); // ya en trámite
+  await H(request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001')
+    .field('duracion', 'definitivo').field('motivo', 'Cambio de residencia a la comunidad')).expect(200);
+  await H(request(app).post('/pase/solicitar').set('Authorization', `Bearer ${t2}`).field('ci', '7770001').field('duracion', '1')).expect(400); // ya en trámite
   const [p] = await db("SELECT * FROM pase_jugador WHERE ci='7770001'");
   assert.equal(p.estado, 'solicitado');
   assert.equal(p.duracion, 'definitivo');
   assert.equal(p.motivo, 'Cambio de residencia a la comunidad');
   assert.equal(p.id_club_solicitado, ids.clubs[0]);
-  // el comité no puede aprobar antes que el club de origen
-  await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aprobar' }).expect(400);
-  // el club destino no puede responder por el origen
-  await request(app).patch(`/pase/responder/${p.id_pase}`).set('Authorization', `Bearer ${t2}`).field('decision', 'aceptar').expect(403);
-  await request(app).patch(`/pase/responder/${p.id_pase}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).field('decision', 'aceptar').expect(200);
-  assert.equal((await db("SELECT clubId FROM jugador WHERE ci='7770001'"))[0].clubId, ids.clubs[0]); // aún no cambia
+  assert.ok(p.documento); // hoja de pase guardada
+  // el club de origen ya no interviene
+  await request(app).patch(`/pase/responder/${p.id_pase}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).field('decision', 'aceptar').expect(400);
   // el delegado no puede dar la aprobación final
   await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${tokenDelegadoActual()}`).send({ decision: 'aprobar' }).expect(403);
   await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aprobar' }).expect(200);
@@ -506,7 +509,7 @@ test('pase en 3 pasos: destino solicita, origen acepta, comité aprueba', async 
   // observado por el disciplinario: vuelve al comité técnico
   await request(app).patch(`/pase/revisar-final/${p.id_pase}`).set('Authorization', `Bearer ${disc}`)
     .send({ decision: 'observar', observacion: 'Falta la firma del club de origen' }).expect(200);
-  assert.equal((await db('SELECT estado FROM pase_jugador WHERE id_pase=?', [p.id_pase]))[0].estado, 'aceptado_origen');
+  assert.equal((await db('SELECT estado FROM pase_jugador WHERE id_pase=?', [p.id_pase]))[0].estado, 'solicitado');
   await request(app).patch(`/pase/revisar/${p.id_pase}`).set('Authorization', `Bearer ${comite}`).send({ decision: 'aprobar' }).expect(200);
   await request(app).patch(`/pase/revisar-final/${p.id_pase}`).set('Authorization', `Bearer ${disc}`).send({ decision: 'aceptar' }).expect(200);
   assert.equal((await db("SELECT clubId FROM jugador WHERE ci='7770001'"))[0].clubId, ids.clubs[1]);

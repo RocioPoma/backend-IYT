@@ -1,7 +1,9 @@
 // Pase de jugador (RF08) en tres pasos:
-//   1. El delegado del club de DESTINO solicita el pase de un jugador de otro club   → solicitado
-//   2. El delegado del club de ORIGEN acepta (o rechaza) que el jugador se vaya       → aceptado_origen
-//   3. El comité técnico aprueba (o rechaza). Recién entonces el jugador cambia de club → aprobado
+//   1. El delegado del club de DESTINO solicita el pase, con la hoja de pase obligatoria → solicitado
+//   2. El comité técnico aprueba (o rechaza)                                               → aprobado_tecnico
+//   3. El comité disciplinario da el visto bueno: recién entonces el jugador cambia de club → aprobado
+// El club de origen ya no interviene (la hoja de pase firmada es su conformidad).
+// Los pases antiguos en 'aceptado_origen' se revisan igual que los 'solicitado'.
 // El comité técnico / administrador también puede registrar un pase directo (queda aprobado).
 const express = require('express');
 const connection = require('../connection');
@@ -111,7 +113,7 @@ router.get('/get', h(async (req, res) => {
   }
   const filas = await db(
     `${SELECT} ${filtro}
-     ORDER BY FIELD(pj.estado,'aceptado_origen','aprobado_tecnico','solicitado','aprobado','cumplido','rechazado','anulado'), pj.fecha DESC, pj.id_pase DESC`,
+     ORDER BY FIELD(pj.estado,'solicitado','aceptado_origen','aprobado_tecnico','aprobado','cumplido','rechazado','anulado'), pj.fecha DESC, pj.id_pase DESC`,
     params
   );
   res.status(200).json(filas.map(conVencimiento));
@@ -135,6 +137,7 @@ router.post('/solicitar', multer.campos(['documento', 'documentacion']), h(async
   try {
     const conDuracion = await hayDuracion();
     const extra = conDuracion ? { ...datosDuracion(p), documentacion: archivo(req, 'documentacion') } : {};
+    if (!archivo(req, 'documento')) throw error(400, 'Debe adjuntar la hoja de pase firmada');
     const destino = esDelegado(req) ? req.usuario.id_club : p.id_club_solicitante;
     if (!destino) throw error(400, esDelegado(req) ? 'Su usuario no tiene un club asignado' : 'Seleccione el club de destino');
     const jug = (await db('SELECT ci, clubId FROM jugador WHERE ci=?', [String(p.ci || '').trim()]))[0];
@@ -154,42 +157,18 @@ router.post('/solicitar', multer.campos(['documento', 'documentacion']), h(async
       solicitado_por: req.usuario.id,
       ...extra,
     }]);
-    res.status(200).json({ message: 'Pase solicitado. Ahora debe aceptarlo el club de origen.' });
+    res.status(200).json({ message: 'Pase solicitado. Ahora lo revisa el comité técnico.' });
   } catch (e) {
     await borrarSubidos(req);
     throw e;
   }
 }));
 
-//------------ 2. RESPUESTA DEL CLUB DE ORIGEN: aceptar o rechazar ------------
-// Puede adjuntar (o reemplazar) la hoja de pase firmada.
-router.patch('/responder/:id', multer.single('documento'), h(async (req, res) => {
-  const { decision, observacion } = req.body || {};
-  try {
-    const pase = await obtener(req.params.id);
-    if (esDelegado(req) && String(pase.id_club_solicitado) !== String(req.usuario.id_club)) {
-      throw error(403, 'Solo el delegado del club de origen puede responder este pase');
-    }
-    if (pase.estado !== 'solicitado') throw error(400, 'Este pase ya fue respondido');
-    if (!['aceptar', 'rechazar'].includes(decision)) throw error(400, 'Decisión inválida (aceptar o rechazar)');
-    if (decision === 'rechazar' && (!observacion || String(observacion).trim().length < 3)) {
-      throw error(400, 'Escriba el motivo del rechazo');
-    }
-    const documento = req.file ? req.file.filename : pase.documento;
-    await db(
-      'UPDATE pase_jugador SET estado=?, observacion=?, documento=?, respondido_por=?, fecha_respuesta=NOW() WHERE id_pase=?',
-      [decision === 'aceptar' ? 'aceptado_origen' : 'rechazado',
-        observacion ? String(observacion).trim().slice(0, 500) : pase.observacion, documento, req.usuario.id, pase.id_pase]
-    );
-    if (req.file) await reemplazarArchivo(pase.documento, documento);
-    res.status(200).json({
-      message: decision === 'aceptar' ? 'Pase aceptado. Falta la aprobación del comité técnico.' : 'Pase rechazado',
-    });
-  } catch (e) {
-    if (req.file) await storage.eliminarSeguro(req.file.filename);
-    throw e;
-  }
-}));
+//------------ (Antes) RESPUESTA DEL CLUB DE ORIGEN ------------
+// El club de origen ya no interviene: el pase lo revisan el comité técnico y el comité disciplinario.
+router.patch('/responder/:id', (req, res) => {
+  res.status(400).json({ message: 'El club de origen ya no responde pases: los revisan el comité técnico y el comité disciplinario' });
+});
 
 /** Aplica el pase: el jugador pasa al nuevo club. Se usa en el último paso de la aprobación. */
 async function aplicarPase(pase, usuario, observacion) {
@@ -209,15 +188,14 @@ async function aplicarPase(pase, usuario, observacion) {
   });
 }
 
-//------------ 3. REVISIÓN DEL COMITÉ TÉCNICO: aprobar o rechazar ------------
+//------------ 2. REVISIÓN DEL COMITÉ TÉCNICO: aprobar o rechazar ------------
 // Con comité disciplinario, la aprobación del comité técnico deja el pase "aprobado_tecnico"
 // y el jugador cambia de club recién con el visto bueno final.
 router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => {
   const { decision, observacion } = req.body || {};
   const pase = await obtener(req.params.id);
-  if (pase.estado !== 'aceptado_origen') {
-    throw error(400, pase.estado === 'solicitado' ? 'Primero debe aceptarlo el club de origen' : 'Este pase ya fue resuelto');
-  }
+  // 'aceptado_origen' queda solo para pases antiguos (antes aceptaba el club de origen)
+  if (!['solicitado', 'aceptado_origen'].includes(pase.estado)) throw error(400, 'Este pase ya fue resuelto');
   if (decision === 'rechazar') {
     if (!observacion || String(observacion).trim().length < 3) throw error(400, 'Escriba el motivo del rechazo');
     await db("UPDATE pase_jugador SET estado='rechazado', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id_pase=?",
@@ -237,7 +215,7 @@ router.patch('/revisar/:id', requireRole(GRUPOS.GESTION), h(async (req, res) => 
   res.status(200).json({ message: 'Pase aprobado. El jugador ahora pertenece al nuevo club.' });
 }));
 
-//------------ 4. VISTO BUENO FINAL DEL COMITÉ DISCIPLINARIO: aceptar u observar ------------
+//------------ 3. VISTO BUENO FINAL DEL COMITÉ DISCIPLINARIO: aceptar u observar ------------
 router.patch('/revisar-final/:id', requireRole(GRUPOS.REVISION_FINAL), h(async (req, res) => {
   const { decision, observacion } = req.body || {};
   const pase = await obtener(req.params.id);
@@ -245,7 +223,7 @@ router.patch('/revisar-final/:id', requireRole(GRUPOS.REVISION_FINAL), h(async (
   if (decision === 'observar') {
     if (!observacion || String(observacion).trim().length < 3) throw error(400, 'Escriba el comentario de la observación');
     // Vuelve al comité técnico para que lo corrija y lo apruebe otra vez
-    await db("UPDATE pase_jugador SET estado='aceptado_origen', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id_pase=?",
+    await db("UPDATE pase_jugador SET estado='solicitado', observacion=?, revisado_por=?, fecha_revision=NOW() WHERE id_pase=?",
       [`Observado por el comité disciplinario: ${String(observacion).trim()}`.slice(0, 500), req.usuario.id, pase.id_pase]);
     return res.status(200).json({ message: 'Pase observado. Vuelve al comité técnico.' });
   }
